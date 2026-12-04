@@ -1,0 +1,135 @@
+# llama-tui
+
+Terminal UI for managing a remote llama.cpp router (`llama serve` in router
+mode), styled after the opencode TUI. No chatting — that stays in opencode.
+This is for downloads, config, and keeping the backend healthy.
+
+Backend: `https://your-host.tailnet.ts.net` (llama serve, router mode,
+models.ini presets). Management over SSH (`user@your-host.tailnet.ts.net`).
+
+## Run
+
+```sh
+~/llama-tui/llama-tui
+```
+
+Optional alias in `~/.zshrc`:
+
+```sh
+alias llama-tui='~/llama-tui/llama-tui'
+```
+
+Pass another backend URL as arg: `llama-tui https://other-host`
+
+## What it does
+
+**status tab** — live model table from the router (`/models` + `/models/sse`):
+state (unloaded/loading/loaded), context size, source. Highlight a model to
+see its preset and launch args, then **Load** / **Unload** it, jump to **Test**
+or **Config**. **Disk** scans the server for `.gguf` files that are not in
+`models.ini` (useful after a download, or to clean up a bad one): add a preset
+or delete the file. A machine panel shows disk, GPUs, and whether the router is
+running. Logs are filterable, with follow/auto-refresh toggles. Ctrl+R / F5
+refreshes everything.
+
+**download tab** — pre-filled with the most-downloaded GGUF repos on
+HuggingFace. Search others, choose sort order and result count, filter quants
+(Q4/Q5/Q6/Q8/mmproj), pick a repo to list its `.gguf` files with sizes, pick
+one, press Download. Search results are filtered to llama.cpp-compatible chat
+GGUF repos; diffusion, video and audio repos are hidden (the status line shows
+how many were skipped). `mmproj` files stay in the install tab.
+Multi-part models (`00001-of-00002`) download all shards automatically.
+Existing files prompt to resume / overwrite / keep, and a second writer for the
+same destination is refused. Runs `wget -c` on the remote box into the models
+dir, shows progress, speed, ETA, and is cancelable. After a finished download
+the app offers to create a models.ini preset (and prefills the config tab).
+
+**install tab** — same compatible-repo filter; attach extras to a preset:
+- pick a model → a features panel lists what it has (model file, mmproj,
+  chat template, draft model) with on-server sizes, what's missing, and
+  related files already on disk
+- search HuggingFace (prefilled with a guess from the model name), pick a
+  repo, pick a file (quants, mmproj, templates, drafts)
+- **Install** downloads it, then asks how to wire it into models.ini:
+  mmproj → `mmproj`, `.jinja` → `chat-template-file`, other `.gguf` → replace
+  model (quant swap) or draft model. Then Save + Restart to apply.
+
+**config tab** — edits `~/models/models.ini` on the remote box:
+- section dropdown (`[*]` global + per-model, with model filename)
+- filter settings, pick a flag from the known llama.cpp list, then pick from
+  known values (on/off, KV cache types, ctx presets, split modes, sampling,
+  reasoning, speculative decoding…) instead of typing everything
+- add/remove keys, duplicate/delete sections, add sections from a server
+  `.gguf` browser or a typed path
+- recipe presets can be **previewed and toggled per setting** before applying
+- **Save** writes via SSH after making a timestamped `.bak-tui-*` backup on
+  the remote box; **Save + Restart** does both in one step
+- **Reload** re-reads the file
+
+**Restart button** (sidebar) — kills and relaunches `llama serve`.
+Required for models.ini changes to take effect (no hot-reload in llama.cpp
+yet). **Warning: this drops every active inference session, including
+opencode agents currently using the backend.** Asks for confirmation first.
+
+**test tab** — one-shot streaming prompt against a chosen model to
+sanity-check settings (shows elapsed time and tok/s). Select max tokens and
+temperature, stop mid-stream, or clear the result. Not a chat.
+
+## Themes
+
+All 33 OpenCode TUI palettes are embedded (dark + light variants) in
+`llama_themes.py`: opencode, catppuccin, dracula, gruvbox, tokyonight, nord,
+rosepine, everforest, monokai, github, solarized, one-dark, kanagawa, matrix,
+ayu, cobalt2, flexoki, material, vesper and more.
+
+Pick a theme with **Settings → appearance**, the sidebar **Theme** button,
+`ctrl+p` → “Change theme”, or by editing `~/.config/llama-tui/settings.json`
+(`theme`, `theme_mode`).
+
+## Responsive layout
+
+The UI adapts down to small terminals:
+
+- sidebar auto-hides below 104 columns
+- toolbars stack and tables split vertically as the window narrows
+- detail panel folds away and controls switch to one-line compact mode at
+  very small sizes
+- every tab scrolls; resizing mid-session is safe
+
+## Command palette / keys
+
+Press `ctrl+p` for every action (save, reload, theme, restart, refresh, help)
+without hunting for a button. Press `?` for the key list.
+
+| Key | Action |
+|---|---|
+| Ctrl+P | command palette |
+| Ctrl+R / F5 | refresh everything |
+| Ctrl+B | show/hide sidebar |
+| Ctrl+, | settings (backend, token, SSH, paths, theme) |
+| ? | help |
+| 1–5 | status / download / install / config / test |
+| Ctrl+Q | quit |
+
+## Files
+
+| Path | Purpose |
+|---|---|
+| `~/llama-tui/llama_tui.py` | the app |
+| `~/llama-tui/llama_themes.py` | OpenCode palettes |
+| `~/llama-tui/llama-tui` | launcher |
+| `~/.config/llama-tui/settings.json` | backend URL/token, ssh user/host/port, paths, theme, test defaults |
+| `~/llama-tui/smoke_test.py` | headless parser, theme, resize, picker tests |
+| `~/llama-tui/live_test.py` | read-only test against the real backend + ssh |
+
+Remote side effects:
+- `~/models/models.ini` (only on explicit Save, with backup)
+- `~/models/*.gguf` and `~/models/templates/*.jinja` (only on explicit Download/Install, or explicit Delete from Disk)
+- `/tmp/llamatui-wget-*.log`, `/tmp/llamatui-wget-*.pid`, `/tmp/llamatui-cm-*` (ssh control socket)
+
+## Tests
+
+```sh
+~/llama-tui/.venv/bin/python ~/llama-tui/smoke_test.py  # parser, themes, resize, boot
+~/llama-tui/.venv/bin/python ~/llama-tui/live_test.py   # read-only, needs backend + ssh
+```

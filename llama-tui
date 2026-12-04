@@ -1,0 +1,6 @@
+#!/bin/zsh
+# Launch llama-tui. Usage: llama-tui [url]
+# e.g. llama-tui            (connects to http://127.0.0.1:8080)
+#      llama-tui http://myhost:8080
+DIR="$HOME/llama-tui"
+exec "$DIR/.venv/bin/python" "$DIR/llama_tui.py" "$@"
