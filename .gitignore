@@ -3,3 +3,7 @@ __pycache__/
 *.py[cod]
 .DS_Store
 .env
+build/
+dist/
+*.spec
+*.egg-info/

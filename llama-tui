@@ -1,6 +1,11 @@
-#!/bin/zsh
-# Launch llama-tui. Usage: llama-tui [url]
-# e.g. llama-tui            (connects to http://127.0.0.1:8080)
+#!/bin/sh
+# Run llama-tui straight from this checkout, no install. Usage: llama-tui [url]
+# e.g. llama-tui            (connects to the backend in settings.json)
 #      llama-tui http://myhost:8080
-DIR="$HOME/llama-tui"
-exec "$DIR/.venv/bin/python" "$DIR/llama_tui.py" "$@"
+# After `pipx install .` or `pip install .` the `llama-tui` command is on
+# PATH instead, on macOS, Linux and Windows alike.
+DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
+if [ -x "$DIR/.venv/bin/python" ]; then
+  exec "$DIR/.venv/bin/python" "$DIR/llama_tui.py" "$@"
+fi
+exec python3 "$DIR/llama_tui.py" "$@"

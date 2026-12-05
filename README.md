@@ -7,7 +7,77 @@ This is for downloads, config, and keeping the backend healthy.
 Backend: `https://your-host.tailnet.ts.net` (llama serve, router mode,
 models.ini presets). Management over SSH (`user@your-host.tailnet.ts.net`).
 
+## Install
+
+Python 3.9+ on every platform. Windows also needs the OpenSSH client — bundled
+with Windows 10+, enable it under Settings → System → Optional features. All
+remote management (`wget`, `pkill`, `setsid`) runs on the Linux server, so your
+local OS only runs the TUI itself.
+
+**Windows** — download `llama-tui.exe` from the repo's Releases page and
+double-click it, or build it yourself:
+
+```powershell
+.\build_exe.ps1    # needs Python 3.9+; output: dist\llama-tui.exe
+```
+
+**macOS / Linux** — from a checkout:
+
+```sh
+./install.sh
+```
+
+Installs into `~/.local/share/llama-tui` and links `llama-tui` into
+`~/.local/bin` (override with `LLAMA_TUI_HOME` / `LLAMA_TUI_BIN`).
+
+With pipx (needs git credentials for this private repo):
+
+```sh
+pipx install git+https://github.com/julimuli1997/llama-tui.git
+```
+
+Or plain pip from a clone — macOS, Linux and Windows alike:
+
+```sh
+git clone https://github.com/julimuli1997/llama-tui.git
+cd llama-tui
+python3 -m venv .venv
+.venv/bin/python -m pip install .
+```
+
+On Windows use `py -m venv .venv` and
+`.venv\Scripts\python -m pip install .`, then run `.venv\Scripts\llama-tui`
+or activate the venv first.
+
+## Uninstall
+
+macOS / Linux:
+
+```sh
+./uninstall.sh           # app + venv, settings kept
+./uninstall.sh --purge   # also delete ~/.config/llama-tui
+```
+
+Windows:
+
+```powershell
+.\uninstall.ps1          # pip/pipx copies, settings kept
+.\uninstall.ps1 -Purge   # also delete the settings folder
+```
+
+The single-file `llama-tui.exe` install is just one file — delete it and
+nothing else is left.
+
 ## Run
+
+Installed:
+
+```sh
+llama-tui                       # backend from settings.json
+llama-tui https://other-host    # another backend URL
+```
+
+Without installing, straight from a clone (macOS/Linux):
 
 ```sh
 ~/llama-tui/llama-tui
@@ -18,8 +88,6 @@ Optional alias in `~/.zshrc`:
 ```sh
 alias llama-tui='~/llama-tui/llama-tui'
 ```
-
-Pass another backend URL as arg: `llama-tui https://other-host`
 
 ## What it does
 
@@ -117,7 +185,12 @@ without hunting for a button. Press `?` for the key list.
 |---|---|
 | `~/llama-tui/llama_tui.py` | the app |
 | `~/llama-tui/llama_themes.py` | OpenCode palettes |
-| `~/llama-tui/llama-tui` | launcher |
+| `~/llama-tui/llama-tui` | launcher (no install) |
+| `pyproject.toml` | packaging + `llama-tui` console command |
+| `install.sh` | macOS/Linux installer |
+| `uninstall.sh` | macOS/Linux uninstaller |
+| `build_exe.ps1` | Windows `llama-tui.exe` build |
+| `uninstall.ps1` | Windows uninstaller |
 | `~/.config/llama-tui/settings.json` | backend URL/token, ssh user/host/port, paths, theme, test defaults |
 | `~/llama-tui/smoke_test.py` | headless parser, theme, resize, picker tests |
 | `~/llama-tui/live_test.py` | read-only test against the real backend + ssh |

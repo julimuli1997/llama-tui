@@ -3,7 +3,7 @@
 import asyncio
 import sys
 
-sys.path.insert(0, "/Users/user/llama-tui")
+sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
 from llama_tui import IniDoc, LlamaTUI, PickerScreen, THEMES
 from textual.widgets import Input
 

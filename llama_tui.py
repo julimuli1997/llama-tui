@@ -12,7 +12,7 @@ An OpenCode-flavoured terminal UI for the llama.cpp router.
 
 Management goes over SSH; status/test go over the OpenAI-compatible HTTP API.
 
-Run:  ~/llama-tui/.venv/bin/python ~/llama-tui/llama_tui.py [backend_url]
+Run:  llama-tui [backend_url]   (or: python llama_tui.py [backend_url])
 """
 
 from __future__ import annotations
@@ -20,6 +20,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import re
 import shlex
 import time
@@ -1698,15 +1699,22 @@ class LlamaTUI(App):
     # ---------------- ssh plumbing ----------------
 
     async def _ssh(self, cmd: str, timeout: float = 60) -> tuple[int, str, str]:
-        digest = hashlib.sha1(
-            f"{self.ssh_user}@{self.ssh_host}:{self.ssh_port}".encode()).hexdigest()[:12]
         args = [
             "ssh",
             "-o", "BatchMode=yes",
             "-o", "ConnectTimeout=8",
-            "-o", "ControlMaster=auto",
-            "-o", f"ControlPath=/tmp/llamatui-cm-{digest}",
-            "-o", "ControlPersist=300",
+        ]
+        if os.name != "nt":
+            # connection multiplexing via a unix domain socket; the bundled
+            # Win32-OpenSSH client does not support ControlMaster/ControlPath
+            digest = hashlib.sha1(
+                f"{self.ssh_user}@{self.ssh_host}:{self.ssh_port}".encode()).hexdigest()[:12]
+            args += [
+                "-o", "ControlMaster=auto",
+                "-o", f"ControlPath=/tmp/llamatui-cm-{digest}",
+                "-o", "ControlPersist=300",
+            ]
+        args += [
             "-p", str(self.ssh_port),
             f"{self.ssh_user}@{self.ssh_host}", cmd,
         ]
@@ -1714,7 +1722,10 @@ class LlamaTUI(App):
             proc = await asyncio.create_subprocess_exec(
                 *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
         except FileNotFoundError:
-            return 127, "", "ssh executable not found"
+            hint = (" — install the Windows OpenSSH client "
+                    "(Settings → System → Optional features)"
+                    if os.name == "nt" else "")
+            return 127, "", f"ssh executable not found{hint}"
         try:
             out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout)
         except asyncio.TimeoutError:
@@ -3725,8 +3736,14 @@ class LlamaTUI(App):
         self.connect()
 
 
-if __name__ == "__main__":
+def main() -> None:
+    """Console-script entry point (`llama-tui [backend_url]`)."""
     import sys
+
+    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+        print("usage: llama-tui [backend_url]")
+        print("  backend_url  e.g. https://my-box:8080 — saved to settings")
+        return
 
     app = LlamaTUI()
     if len(sys.argv) > 1:
@@ -3734,3 +3751,7 @@ if __name__ == "__main__":
         app.cfg["backend_url"] = app.backend_url
         save_config(app.cfg)
     app.run()
+
+
+if __name__ == "__main__":
+    main()
