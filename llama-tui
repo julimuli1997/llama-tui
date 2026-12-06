@@ -6,6 +6,6 @@
 # PATH instead, on macOS, Linux and Windows alike.
 DIR=$(CDPATH= cd -- "$(dirname -- "$0")" && pwd)
 if [ -x "$DIR/.venv/bin/python" ]; then
-  exec "$DIR/.venv/bin/python" "$DIR/llama_tui.py" "$@"
+  exec "$DIR/.venv/bin/python" -m llama_tui "$@"
 fi
-exec python3 "$DIR/llama_tui.py" "$@"
+exec python3 -m llama_tui "$@"

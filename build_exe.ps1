@@ -4,8 +4,8 @@ $ErrorActionPreference = "Stop"
 
 python -m pip install --upgrade pip pyinstaller
 python -m PyInstaller --noconfirm --onefile --name llama-tui `
-    --collect-all textual --collect-all rich `
-    llama_tui.py
+    --paths . --collect-all textual --collect-all rich `
+    run_llama_tui.py
 
 Write-Host "built: dist\llama-tui.exe"
 Write-Host "run it with:  .\dist\llama-tui.exe [backend_url]"

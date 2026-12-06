@@ -1,0 +1,1315 @@
+"""llama-tui: manage a remote llama.cpp router from the terminal."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import os
+import shlex
+import time
+from pathlib import Path
+from typing import Any, Iterable
+
+from textual import work
+from textual.app import App, ComposeResult, SystemCommand
+from textual.binding import Binding
+from textual.containers import Horizontal, Vertical, VerticalScroll
+from textual.theme import Theme
+from textual.widgets import (
+    Button,
+    Checkbox,
+    DataTable,
+    Footer,
+    Input,
+    Label,
+    ProgressBar,
+    Rule,
+    Select,
+    Static,
+    TabbedContent,
+    TabPane,
+    TextArea,
+)
+
+from rich.markup import escape
+
+from llama_themes import THEMES
+from .backend import BackendMixin
+from .config import (
+    SERVER_FIELDS,
+    active_profile,
+    apply_profile,
+    merged_config,
+    save_config,
+    sync_active_profile,
+    unique_server_id,
+)
+from .config_editor import ConfigEditorMixin
+from .constants import (
+    HF_LIMITS,
+    HF_QUANT_FILTERS,
+    HF_QUICK,
+    HF_SORTS,
+    INST_TYPE_FILTERS,
+    RECIPES,
+    RECIPE_LABELS,
+)
+from .downloads import DownloadMixin
+from .engines import AUTO_ENGINE, ENGINE_IDS, ENGINE_LABELS, ENGINES, stop_command
+from .helpers import normalize_url, select_value, short
+from .ini import IniDoc
+from .opencode import OPENCODE_DEFAULT_PROVIDER
+from .screens import ConfirmScreen, HelpScreen, PromptScreen
+from .settings_test import SettingsTestMixin
+
+
+class _Core:
+    """Shared state, layout, actions, and SSH plumbing."""
+    TITLE = "llama-tui"
+    SUB_TITLE = "remote llama.cpp router manager"
+    ENABLE_COMMAND_PALETTE = True
+
+    CSS = """
+    Screen {
+        background: $background;
+        color: $foreground;
+        overflow: hidden;
+    }
+
+    /* ---- top bar ------------------------------------------------------ */
+    #topbar {
+        height: 1;
+        background: $background;
+        padding: 0 1;
+    }
+    #brand {
+        width: auto;
+        color: $primary;
+        text-style: bold;
+        margin-right: 2;
+    }
+    .chip {
+        width: auto;
+        margin-right: 2;
+        color: $oc-muted;
+    }
+    #clock {
+        dock: right;
+        width: auto;
+        color: $oc-muted;
+    }
+
+    /* ---- shell -------------------------------------------------------- */
+    #body { height: 1fr; }
+    #sidebar {
+        width: 34;
+        min-width: 26;
+        background: $background;
+        border-right: solid $oc-border-subtle;
+        padding: 0 1;
+        scrollbar-size-vertical: 1;
+    }
+    #sidebar.sidebar-hidden { display: none; }
+    #sidebar .section {
+        height: 1;
+        text-style: bold;
+        color: $accent;
+        margin-top: 1;
+    }
+    #sidebar Input {
+        height: 1;
+        margin-bottom: 1;
+        border: none;
+        background: $surface;
+    }
+    #sidebar Select {
+        margin-bottom: 1;
+        border: none;
+        background: $surface;
+    }
+    #sidebar .toolbar { height: auto; }
+    #mainpane { width: 1fr; min-width: 20; }
+
+    /* ---- tabs --------------------------------------------------------- */
+    TabbedContent { height: 1fr; }
+    Tabs {
+        height: 2;
+        background: $background;
+        border-bottom: solid $oc-border-subtle;
+    }
+    Tab {
+        height: 2;
+        padding: 0 2;
+        background: $background;
+        color: $oc-muted;
+    }
+    Tab.-active {
+        color: $primary;
+        text-style: bold underline;
+    }
+    TabPane {
+        height: 1fr;
+        padding: 1 2;
+        overflow: auto;
+    }
+
+    /* ---- generic controls -------------------------------------------- */
+    .toolbar { height: auto; }
+    .toolbar > Input { width: 1fr; min-width: 0; }
+    .toolbar > Select { width: 24; min-width: 10; }
+    .toolbar > Select.grow { width: 1fr; min-width: 16; }
+    .toolbar > Checkbox { width: auto; margin-left: 1; }
+    .toolbar > ProgressBar { width: 1fr; min-width: 8; margin: 0 1; }
+    .toolbar > Button { margin-left: 1; }
+    .row { height: auto; }
+    .row > Input { width: 1fr; min-width: 0; }
+    .row > Select { width: 1fr; min-width: 0; }
+    .row > Button { width: auto; min-width: 6; margin-left: 1; }
+
+    Input {
+        height: 1;
+        border: none;
+        background: $surface;
+        color: $foreground;
+        padding: 0 1;
+    }
+    Input:focus { background: $panel; color: $foreground; }
+    Select {
+        height: 1;
+        border: none;
+        background: $surface;
+    }
+    Select > SelectCurrent {
+        height: 1;
+        border: none;
+        background: $surface;
+    }
+    Select:focus > SelectCurrent { background: $panel; }
+    Checkbox { background: transparent; }
+    Button {
+        height: 1;
+        min-height: 1;
+        min-width: 7;
+        border: none;
+        background: $panel;
+        color: $foreground;
+        padding: 0 1;
+    }
+    Button:hover { background: $primary 30%; }
+    Button.-primary { background: $primary; color: $background; text-style: bold; }
+    Button.-success { background: $success 35%; color: $foreground; }
+    Button.-error { background: $error 35%; color: $foreground; }
+    Button.-warning { background: $warning 35%; color: $background; }
+    Button:disabled { opacity: 0.45; }
+    ProgressBar { height: 1; margin: 1 0; }
+    ProgressBar > .bar--bar { color: $primary; }
+    ProgressBar > .bar--complete { color: $success; }
+    TextArea {
+        background: $surface;
+        border: tall $oc-border;
+        color: $foreground;
+    }
+    TextArea:focus { border: tall $primary; }
+    Rule { color: $oc-border-subtle; }
+    Label.section { color: $accent; text-style: bold; margin-top: 1; height: 1; }
+
+    /* ---- tables ------------------------------------------------------- */
+    .tables { height: 1fr; min-height: 6; }
+    .tablebox { width: 1fr; height: 100%; }
+    DataTable {
+        width: 1fr;
+        height: 1fr;
+        background: $background;
+        border: none;
+        scrollbar-size-vertical: 1;
+        scrollbar-size-horizontal: 0;
+    }
+    DataTable > .datatable--header {
+        background: $surface;
+        color: $oc-muted;
+        text-style: bold;
+    }
+    DataTable > .datatable--cursor { background: $primary 35%; color: $foreground; }
+    DataTable > .datatable--hover { background: $surface; }
+    DataTable:focus > .datatable--cursor { background: $primary 50%; color: $background; }
+    DataTable > .datatable--odd-row { background: $background; }
+    DataTable > .datatable--even-row { background: $surface 40%; }
+
+    /* ---- status ------------------------------------------------------- */
+    #status-summary { height: auto; min-height: 1; color: $oc-muted; margin-bottom: 1; }
+    .split { height: 1fr; min-height: 8; }
+    #detailpanel {
+        width: 42;
+        height: 100%;
+        background: $surface;
+        border: solid $oc-border-subtle;
+        padding: 0 1;
+    }
+    #model-details { height: auto; }
+    #logpanel { height: 10; min-height: 5; margin-top: 1; }
+    #logpanel .toolbar { height: 3; }
+    #logarea { height: 1fr; }
+
+    /* ---- download / install ------------------------------------------ */
+    #dlstatus, #inststatus { height: auto; min-height: 1; color: $oc-muted; }
+    #featuresscroll {
+        height: auto;
+        max-height: 12;
+        border: solid $oc-border-subtle;
+        background: $surface;
+        padding: 0 1;
+        margin: 1 0;
+    }
+    #features { height: auto; }
+
+    /* ---- config ------------------------------------------------------- */
+    #configscroll { height: 1fr; }
+    #rawconfigwrap { display: none; height: 1fr; }
+    #configwrap.json-engine #rawconfigwrap { display: block; }
+    #configwrap.json-engine #configscroll,
+    #configwrap.json-engine .ini-only { display: none; }
+    #rawhint { height: auto; color: $oc-muted; margin: 0 0 1 0; }
+    #keys { height: auto; }
+    .kvrow { height: auto; }
+    .kvrow > Label {
+        width: 22;
+        min-width: 12;
+        height: 1;
+        content-align: left middle;
+        color: $oc-muted;
+    }
+    .kvrow > Input { width: 1fr; min-width: 0; }
+    .kvrow > Button { width: 5; min-width: 5; height: 1; margin-left: 1; }
+    .kvrow > Button.del { background: $error 30%; }
+    #recipedesc { height: auto; min-height: 1; color: $oc-muted; margin: 0 0 1 0; }
+    #config-section-label { color: $oc-muted; }
+    .spacer { height: 1; }
+
+    /* ---- test --------------------------------------------------------- */
+    #testscroll { height: 1fr; }
+    #testprompt { height: 5; }
+    #testmeta { height: auto; min-height: 1; color: $oc-muted; margin: 1 0; }
+    #testresult {
+        height: auto;
+        background: $surface;
+        border: solid $oc-border-subtle;
+        padding: 1 1;
+        min-height: 4;
+    }
+    #test-btns { height: auto; }
+
+    /* ---- footer / status --------------------------------------------- */
+    #statusbar { height: 1; background: $surface; color: $oc-muted; padding: 0 1; }
+    Footer { height: 1; background: $surface; color: $oc-muted; }
+    FooterKey { background: transparent; }
+    FooterLabel { background: transparent; }
+    FooterKey > .footer-key--key {
+        background: transparent;
+        color: $primary;
+        text-style: bold;
+    }
+    FooterKey > .footer-key--description { color: $oc-muted; }
+
+    /* ---- responsive --------------------------------------------------- */
+    Screen.narrow TabPane { padding: 0 1; }
+    Screen.narrow #detailpanel { width: 28; }
+    Screen.narrow .toolbar > Select { width: 18; }
+    Screen.narrow .toolbar > Select.grow { width: 1fr; }
+    Screen.narrow .tables { layout: vertical; }
+    Screen.narrow .tables > .tablebox { height: 1fr; }
+    Screen.narrow #logpanel { height: 8; }
+    Screen.narrow .kvrow > Label { width: 14; }
+    Screen.narrow #topbar .chip { display: none; }
+
+    Screen.tiny #clock { display: none; }
+    Screen.tiny Footer { display: none; }
+    Screen.tiny Tab { padding: 0 1; }
+    Screen.tiny TabPane { padding: 0; }
+    Screen.tiny .toolbar { layout: vertical; height: auto; }
+    Screen.tiny .toolbar > Input,
+    Screen.tiny .toolbar > Select,
+    Screen.tiny .toolbar > Checkbox,
+    Screen.tiny .toolbar > Button { width: 1fr; margin-left: 0; margin-top: 1; }
+    Screen.tiny .toolbar > Button { height: 2; }
+    Screen.tiny .split { layout: vertical; }
+    Screen.tiny #detailpanel { display: none; }
+    Screen.tiny #logpanel { height: 6; }
+    Screen.tiny #logpanel .toolbar { layout: horizontal; height: auto; }
+    Screen.tiny #logpanel .toolbar > Input { width: 1fr; }
+    Screen.tiny #logpanel .toolbar > Button { display: none; }
+    Screen.tiny #logpanel .toolbar > Checkbox { display: none; }
+    Screen.micro #logpanel { display: none; }
+    Screen.micro #status-summary { display: none; }
+    Screen.micro .split { min-height: 3; }
+    Screen.tiny #testprompt { height: 3; }
+    Screen.tiny .kvrow > Button.pick { display: none; }
+    Screen.tiny .kvrow > Label { width: 11; }
+
+    /* very small terminals: 1-line controls so more fits */
+    Screen.tiny Input { height: 1; border: none; background: $surface; }
+    Screen.tiny Select { height: 1; border: none; }
+    Screen.tiny Select > SelectCurrent { height: 1; border: none; }
+    Screen.tiny Button { height: 1; border: none; min-height: 1; padding: 0 1; }
+    Screen.tiny TextArea { border: none; }
+    Screen.tiny .toolbar > Button { margin-top: 0; }
+    Screen.tiny #tab-status .toolbar { layout: horizontal; }
+    Screen.tiny #tab-status .toolbar > Button { width: auto; margin-left: 1; }
+    /* status action row is always horizontal */
+    #tab-status .toolbar { layout: horizontal; }
+    Screen.tiny .kvrow > Label,
+    Screen.tiny .kvrow > Input,
+    Screen.tiny .kvrow > Button { height: 1; }
+    Screen.tiny #status-summary { height: 1; }
+
+    Screen.short #logpanel { height: 6; }
+    Screen.short #detailpanel { height: 8; }
+    Screen.short #testprompt { height: 3; }
+    """
+
+    BINDINGS = [
+        Binding("ctrl+r", "refresh_all", "refresh", show=True),
+        Binding("f5", "refresh_all", "refresh", show=False),
+        Binding("ctrl+b", "toggle_sidebar", "sidebar", show=True),
+        Binding("ctrl+comma", "settings", "settings", show=True),
+        Binding("question_mark", "show_help", "help", show=True),
+        Binding("ctrl+q", "quit", "quit", show=True),
+        Binding("1", "tab_status", "status", show=False),
+        Binding("2", "tab_download", "download", show=False),
+        Binding("3", "tab_install", "install", show=False),
+        Binding("4", "tab_config", "config", show=False),
+        Binding("5", "tab_test", "test", show=False),
+        Binding("6", "tab_settings", "settings", show=False),
+    ]
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.cfg = merged_config()
+        self.backend_url = normalize_url(self.cfg["backend_url"])
+        self.ssh_user = self.cfg["ssh_user"]
+        self.ssh_host = self.cfg["ssh_host"]
+        self.ssh_port = int(self.cfg.get("ssh_port", 22))
+        self.ini_path = self.cfg["ini_path"]
+        self.models_dir = self.cfg["models_dir"] or str(Path(self.ini_path).parent)
+        self.log_path = self.cfg["log_path"]
+        self.router_cmd = self.cfg["router_cmd"]
+        self.opencode_config = self.cfg.get("opencode_config", "")
+        self.opencode_provider = self.cfg.get("opencode_provider", OPENCODE_DEFAULT_PROVIDER)
+        self.opencode_auto_sync = bool(self.cfg.get("opencode_auto_sync", True))
+        self.configured_engine = str(self.cfg.get("engine") or AUTO_ENGINE)
+        if self.configured_engine not in ENGINE_IDS:
+            self.configured_engine = AUTO_ENGINE
+        self.engine_id = (self.configured_engine
+                          if self.configured_engine in ENGINE_IDS else "llama")
+        self.ini = IniDoc()
+        self.ini_text = ""
+        self.backend_up = False
+        self.ssh_ok = False
+        self._models: list[dict] = []
+        self._selected_model_id = ""
+        self._log_raw = ""
+        self._hf_repos: list[dict] = []
+        self._hf_files: list[dict] = []
+        self._hf_repo = ""
+        self._inst_repos: list[dict] = []
+        self._inst_files: list[dict] = []
+        self._inst_repo = ""
+        self._features_text = ""
+        self._active_downloads: dict[str, dict] = {}
+        self._download_cancelled: set[str] = set()
+        self._test_cancel: asyncio.Event | None = None
+        self._test_done = True
+        self._test_text = ""
+        self._test_usage: dict = {}
+        self._closing = False
+        self._sse_running = False
+        self._rendering = False
+        self._rendered_section = ""
+        self._dirty = False
+        self._sidebar_hidden_by_user = False
+        self._log_timer = None
+        self._last_models_refresh = 0.0
+        self.active_server = self.cfg.get("active_server", "")
+        self._session = 0
+        self._loading_server_select = False
+        self._last_status = "ready"
+        self._register_themes()
+        self._apply_theme()
+
+    # ---------------- theme ----------------
+
+    def _register_themes(self) -> None:
+        def color(value: str, fallback: str) -> str:
+            return value if isinstance(value, str) and value.startswith("#") else fallback
+        for name, modes in THEMES.items():
+            for mode, colors in modes.items():
+                theme_name = f"oc-{name}" + ("" if mode == "dark" else "-light")
+                dark = mode == "dark"
+                bg = color(colors["background"], "#0a0a0a" if dark else "#ffffff")
+                surface = color(colors["surface"], "#141414" if dark else "#fafafa")
+                panel = color(colors["panel"], "#1e1e1e" if dark else "#f5f5f5")
+                self.register_theme(Theme(
+                    theme_name,
+                    primary=color(colors["primary"], "#fab283"),
+                    secondary=color(colors["secondary"], "#5c9cf5"),
+                    accent=color(colors["accent"], "#9d7cd8"),
+                    warning=color(colors["warning"], "#f5a742"),
+                    error=color(colors["error"], "#e06c75"),
+                    success=color(colors["success"], "#7fd88f"),
+                    foreground=color(colors["foreground"], "#eeeeee" if dark else "#1a1a1a"),
+                    background=bg,
+                    surface=surface,
+                    panel=panel,
+                    dark=dark,
+                    variables={
+                        "oc-muted": colors["muted"],
+                        "oc-border": colors["border"],
+                        "oc-border-active": colors["border_active"],
+                        "oc-border-subtle": colors["border_subtle"],
+                        "oc-info": colors["info"],
+                        "oc-added": colors["diff_added"],
+                        "oc-removed": colors["diff_removed"],
+                    },
+                ))
+
+    def _apply_theme(self) -> None:
+        base = self.cfg.get("theme", "opencode")
+        if base not in THEMES:
+            base = "opencode"
+        mode = self.cfg.get("theme_mode", "dark")
+        name = f"oc-{base}" + ("" if mode == "dark" else "-light")
+        if name not in self.available_themes:
+            name = f"oc-{base}"
+        self.theme = name
+
+    # ---------------- config persistence ----------------
+
+    def _sync_from_cfg(self) -> None:
+        self.backend_url = normalize_url(self.cfg["backend_url"])
+        self.ssh_user = self.cfg["ssh_user"]
+        self.ssh_host = self.cfg["ssh_host"]
+        self.ssh_port = int(self.cfg.get("ssh_port", 22))
+        self.ini_path = self.cfg["ini_path"]
+        self.models_dir = self.cfg["models_dir"] or str(Path(self.ini_path).parent)
+        self.log_path = self.cfg["log_path"]
+        self.router_cmd = self.cfg["router_cmd"]
+        self.opencode_config = self.cfg.get("opencode_config", "")
+        self.opencode_provider = self.cfg.get("opencode_provider", OPENCODE_DEFAULT_PROVIDER)
+        self.opencode_auto_sync = bool(self.cfg.get("opencode_auto_sync", True))
+        self.active_server = self.cfg.get("active_server", "")
+        self.configured_engine = str(self.cfg.get("engine") or AUTO_ENGINE)
+        if self.configured_engine not in ENGINE_IDS:
+            self.configured_engine = AUTO_ENGINE
+        if self.configured_engine in ENGINE_IDS:
+            self.engine_id = self.configured_engine
+
+    def is_ini_engine(self) -> bool:
+        return ENGINES.get(self.engine_id, ENGINES["llama"]).uses_ini
+
+    def engine_label(self) -> str:
+        return ENGINE_LABELS.get(self.engine_id, self.engine_id)
+
+    def _persist(self) -> None:
+        self.cfg.update(
+            backend_url=self.backend_url,
+            ssh_host=self.ssh_host,
+            ssh_user=self.ssh_user,
+            ssh_port=self.ssh_port,
+            ini_path=self.ini_path,
+            models_dir=self.models_dir,
+            log_path=self.log_path,
+            router_cmd=self.router_cmd,
+            opencode_config=self.opencode_config,
+            opencode_provider=self.opencode_provider,
+            opencode_auto_sync=self.opencode_auto_sync,
+            engine=self.configured_engine,
+            active_server=self.active_server,
+        )
+        sync_active_profile(self.cfg)
+        save_config(self.cfg)
+
+    # ---------------- server profiles ----------------
+
+    def _refresh_server_select(self) -> None:
+        try:
+            select = self.query_one("#serverselect", Select)
+        except Exception:
+            return
+        profiles = [p for p in self.cfg.get("servers") or [] if isinstance(p, dict)]
+        options = [(str(p.get("name") or p.get("id", "")), str(p.get("id", "")))
+                   for p in profiles]
+        self._loading_server_select = True
+        try:
+            select.set_options(options)
+            active = str(self.active_server or "")
+            if not active and options:
+                active = options[0][1]
+            if active in {value for _label, value in options}:
+                select.value = active
+            else:
+                select.clear()
+        except Exception:
+            pass
+        finally:
+            self._loading_server_select = False
+
+    def _sync_sidebar_inputs(self) -> None:
+        try:
+            self.query_one("#backendurl", Input).value = self.backend_url
+            self.query_one("#sshuser", Input).value = self.ssh_user
+            self.query_one("#sshhost", Input).value = self.ssh_host
+        except Exception:
+            pass
+
+    def _reset_backend_state(self, reason: str = "") -> None:
+        """Forget every trace of the previous server; engines keep running."""
+        self._session += 1
+        self._models = []
+        self._selected_model_id = ""
+        self._log_raw = ""
+        self._dirty = False
+        self.ini = IniDoc()
+        self.ini_text = ""
+        try:
+            table = self.query_one("#models-table", DataTable)
+            table.clear(columns=False)
+            table.add_row("(none)", "-", "-", "-")
+        except Exception:
+            pass
+        for wid in ("#testmodel", "#sectionselect", "#instmodel"):
+            try:
+                select = self.query_one(wid, Select)
+                select.set_options([("(none)", "")])
+                select.clear()
+            except Exception:
+                pass
+        self._render_logs()
+        self._update_chips()
+        self._update_model_actions()
+        self._apply_engine_ui()
+        if reason:
+            self._set_status(reason)
+
+    def switch_server(self, server_id: str) -> None:
+        server_id = str(server_id or "")
+        if not server_id or server_id == self.active_server:
+            return
+        sync_active_profile(self.cfg)
+        if not apply_profile(self.cfg, server_id):
+            return
+        self._sync_from_cfg()
+        profile = active_profile(self.cfg) or {}
+        name = profile.get("name") or server_id
+        self._reset_backend_state(f"switching to {name} …")
+        self._persist()
+        self._refresh_server_select()
+        self._sync_sidebar_inputs()
+        self.connect()
+
+    @work(exclusive=True, group="server")
+    async def new_server_profile(self) -> None:
+        name = await self.push_screen_wait(PromptScreen(
+            "New server", "profile name", value="New server",
+            placeholder="e.g. Strata"))
+        name = str(name or "").strip()
+        if not name:
+            return
+        sync_active_profile(self.cfg)
+        base = active_profile(self.cfg) or {}
+        server_id = unique_server_id(self.cfg, name)
+        profile = {"id": server_id, "name": name}
+        for field in SERVER_FIELDS:
+            profile[field] = base.get(field, self.cfg.get(field, ""))
+        self.cfg.setdefault("servers", []).append(profile)
+        if not apply_profile(self.cfg, server_id):
+            return
+        self._sync_from_cfg()
+        self._reset_backend_state(f"new profile {name} — connecting …")
+        self._persist()
+        self._refresh_server_select()
+        self._sync_sidebar_inputs()
+        self.connect()
+
+    @work(exclusive=True, group="server")
+    async def delete_server_profile(self) -> None:
+        profiles = [p for p in self.cfg.get("servers") or [] if isinstance(p, dict)]
+        if len(profiles) <= 1:
+            self.notify("at least one server profile is required", severity="error")
+            return
+        sync_active_profile(self.cfg)
+        profile = active_profile(self.cfg) or {}
+        name = profile.get("name") or profile.get("id", "")
+        ok = await self.push_screen_wait(ConfirmScreen(
+            "Delete server profile?",
+            f"Remove [b]{escape(str(name))}[/b] from the picker?\n\n"
+            "The server itself keeps running. Files and settings on it are untouched. "
+            "You can create the profile again with New.",
+            danger=True, yes="Delete profile"))
+        if not ok:
+            return
+        target = str(profile.get("id", ""))
+        remaining = [p for p in profiles if str(p.get("id", "")) != target]
+        self.cfg["servers"] = remaining
+        first = str(remaining[0].get("id", ""))
+        if not apply_profile(self.cfg, first):
+            return
+        self._sync_from_cfg()
+        self._reset_backend_state(f"switched to {remaining[0].get('name', first)} …")
+        self._persist()
+        self._refresh_server_select()
+        self._sync_sidebar_inputs()
+        self.connect()
+
+    def _auth_headers(self) -> dict[str, str]:
+        token = (self.cfg.get("backend_token") or "").strip()
+        return {"Authorization": f"Bearer {token}"} if token else {}
+
+    # ---------------- layout ----------------
+
+    def get_system_commands(self, screen) -> Iterable[SystemCommand]:
+        yield from super().get_system_commands(screen)
+        yield SystemCommand("Refresh everything", "Status, logs, ssh, config, downloads",
+                            self.action_refresh_all)
+        yield SystemCommand("Change theme", "Pick an OpenCode colour theme",
+                            self.action_theme)
+        yield SystemCommand("Settings", "Backend, SSH and remote paths",
+                            self.action_settings)
+        yield SystemCommand("Reload models.ini", "Read the preset file again",
+                            self.load_ini)
+        yield SystemCommand("Scan model files on disk",
+                            "Find .gguf files not registered in models.ini",
+                            self.scan_local_models)
+        yield SystemCommand("Sync models to OpenCode",
+                            "Add missing models.ini presets to opencode.jsonc",
+                            self.sync_opencode_models)
+        yield SystemCommand("Reload HuggingFace list", "Re-run the download search",
+                            self.hf_search)
+        yield SystemCommand("Show logs", "Jump to the router log",
+                            self.action_show_logs)
+        yield SystemCommand("Restart router", "WARNING: drops active inference sessions",
+                            self.ask_restart)
+        yield SystemCommand("Toggle sidebar", "Show or hide the sidebar",
+                            self.action_toggle_sidebar)
+        yield SystemCommand("Help", "Keys and workflow", self.action_show_help)
+
+    def compose(self) -> ComposeResult:
+        with Horizontal(id="topbar"):
+            yield Static("llama-tui", id="brand")
+            yield Static("● backend", id="connchip", classes="chip")
+            yield Static("● ssh", id="sshchip", classes="chip")
+            yield Static("", id="clock", classes="chip")
+        with Horizontal(id="body"):
+            with VerticalScroll(id="sidebar"):
+                yield Label("SERVER", classes="section")
+                yield Select([], id="serverselect", prompt="server")
+                with Horizontal(classes="toolbar"):
+                    yield Button("New", id="servernew")
+                    yield Button("Delete", id="serverdelete", variant="error")
+                yield Label("BACKEND", classes="section")
+                yield Input(value=self.backend_url, id="backendurl", placeholder="https://host")
+                with Horizontal(classes="toolbar"):
+                    yield Button("Connect", id="connect", variant="primary")
+                    yield Button("Settings", id="opensettings")
+                yield Label("SSH", classes="section")
+                yield Input(value=self.ssh_user, id="sshuser", placeholder="user")
+                yield Input(value=self.ssh_host, id="sshhost", placeholder="host")
+                with Horizontal(classes="toolbar"):
+                    yield Button("Test SSH", id="testssh")
+                    yield Button("Logs", id="logs")
+                yield Label("MACHINE", classes="section")
+                yield Static("(press Test SSH)", id="machineinfo")
+                yield Label("SUMMARY", classes="section")
+                yield Static("", id="sb-models")
+                yield Static("", id="modelsdir")
+                yield Label("ACTIONS", classes="section")
+                with Horizontal(classes="toolbar"):
+                    yield Button("Refresh", id="refresh")
+                with Horizontal(classes="toolbar"):
+                    yield Button("Theme", id="theme")
+                with Horizontal(classes="toolbar"):
+                    yield Button("Restart", id="restart", variant="error")
+            with TabbedContent(id="mainpane"):
+                with TabPane("status", id="tab-status"):
+                    yield Static("", id="status-summary")
+                    with Horizontal(classes="split"):
+                        with Vertical(classes="tablebox"):
+                            yield DataTable(id="models-table", cursor_type="row")
+                            with Horizontal(classes="toolbar"):
+                                yield Button("Load", id="loadmodel", variant="success")
+                                yield Button("Unload", id="unloadmodel", variant="warning")
+                                yield Button("Test", id="usetest")
+                                yield Button("Config", id="useconfig")
+                                yield Button("Disk", id="scanlocal")
+                        with VerticalScroll(id="detailpanel"):
+                            yield Static("[dim]highlight a model to see details[/dim]",
+                                         id="model-details")
+                    with Vertical(id="logpanel"):
+                        with Horizontal(classes="toolbar"):
+                            yield Input(placeholder="filter log lines…", id="logfilter")
+                            yield Button("Refresh", id="refreshlogs")
+                            yield Checkbox("follow", value=bool(self.cfg.get("log_follow", True)),
+                                           id="logfollow")
+                            yield Checkbox("auto", value=bool(self.cfg.get("log_auto", False)),
+                                           id="logauto")
+                        yield TextArea("", id="logarea", read_only=True,
+                                       show_line_numbers=False)
+                with TabPane("download", id="tab-download"):
+                    with Horizontal(classes="toolbar"):
+                        yield Input(placeholder="search HuggingFace (llama.cpp chat models only)",
+                                    value=self.cfg.get("hf_query", "gguf"), id="hfsearch")
+                        yield Button("Search", id="hfsearchbtn", variant="primary")
+                    with Horizontal(classes="toolbar"):
+                        yield Select([(label, value) for label, value in HF_QUICK],
+                                     prompt="quick query", id="hfquick", allow_blank=True)
+                        yield Select([(label, value) for value, label in HF_SORTS],
+                                     value=self.cfg.get("hf_sort", "downloads"),
+                                     allow_blank=False, id="hfsort")
+                        yield Select([(str(n), n) for n in HF_LIMITS],
+                                     value=int(self.cfg.get("hf_limit", 25)),
+                                     allow_blank=False, id="hflimit")
+                        yield Select([(label, value) for label, value in HF_QUANT_FILTERS],
+                                     value="all", allow_blank=False, id="quantfilter")
+                    with Horizontal(classes="tables"):
+                        with Vertical(classes="tablebox"):
+                            yield DataTable(id="repos-table", cursor_type="row")
+                        with Vertical(classes="tablebox"):
+                            yield DataTable(id="files-table", cursor_type="row")
+                    with Horizontal(classes="toolbar"):
+                        yield ProgressBar(total=100, id="dlbar", show_eta=True)
+                        yield Button("Download", id="dlbtn", variant="success")
+                        yield Button("Cancel", id="dlcancel", variant="error")
+                    yield Static("", id="dlstatus")
+                with TabPane("install", id="tab-install"):
+                    yield Static("[dim]attach extras to a preset: vision projector (mmproj), "
+                                 "chat template, draft model, or a different quant.[/dim]")
+                    with Horizontal(classes="toolbar"):
+                        yield Select([], id="instmodel", prompt="which model", classes="grow")
+                        yield Button("Check", id="instcheck")
+                        yield Button("Guess search", id="instguess")
+                    with VerticalScroll(id="featuresscroll"):
+                        yield Static("[dim](pick a model to see its features)[/dim]",
+                                     id="features")
+                    with Horizontal(classes="toolbar"):
+                        yield Input(placeholder="search HuggingFace repo", id="instsearch")
+                        yield Button("Search", id="instsearchbtn", variant="primary")
+                    with Horizontal(classes="toolbar"):
+                        yield Select([(label, value) for label, value in INST_TYPE_FILTERS],
+                                     value="all", allow_blank=False, id="insttype")
+                    with Horizontal(classes="tables"):
+                        with Vertical(classes="tablebox"):
+                            yield DataTable(id="instrepos", cursor_type="row")
+                        with Vertical(classes="tablebox"):
+                            yield DataTable(id="instfiles", cursor_type="row")
+                    with Horizontal(classes="toolbar"):
+                        yield ProgressBar(total=100, id="instbar", show_eta=True)
+                        yield Button("Install", id="instinstall", variant="success")
+                        yield Button("Cancel", id="instcancel", variant="error")
+                    yield Static("", id="inststatus")
+                with TabPane("config", id="tab-config"):
+                    with Vertical(id="configwrap"):
+                        with Horizontal(classes="toolbar"):
+                            yield Select([], id="sectionselect", prompt="which model",
+                                         classes="grow ini-only")
+                            yield Button("Reload", id="inireload")
+                            yield Button("Save", id="inisave", variant="primary")
+                            yield Button("Save + Restart", id="inisaverestart", variant="warning")
+                            yield Button("Sync OpenCode", id="ocsync", variant="success")
+                            yield Button("Delete", id="delsection", variant="error",
+                                         classes="ini-only")
+                        with Horizontal(classes="toolbar ini-only"):
+                            yield Input(placeholder="filter settings…", id="keyfilter")
+                            yield Select([(RECIPE_LABELS[rid], rid) for rid in RECIPES],
+                                         prompt="recipe", id="recipe", allow_blank=True)
+                            yield Button("Preview", id="applyrecipe", variant="success")
+                        yield Static("", id="recipedesc", classes="ini-only")
+                        with VerticalScroll(id="configscroll"):
+                            yield Static("[dim]models.ini = server settings. [*] = defaults for "
+                                         "every model, [name] = one model. Settings are llama.cpp "
+                                         "flags such as temp or ctx-size.[/dim]")
+                            yield Label("settings for this model", classes="section")
+                            yield Vertical(id="keys")
+                            with Horizontal(classes="toolbar"):
+                                yield Input(placeholder="setting, e.g. temp", id="newkey")
+                                yield Input(placeholder="value, e.g. 0.7", id="newvalue")
+                                yield Button("Add", id="addkey", variant="primary")
+                                yield Button("Pick key…", id="pickkey")
+                            Rule()
+                            yield Label("new model", classes="section")
+                            with Horizontal(classes="toolbar"):
+                                yield Input(placeholder="model name (opencode asks for this)",
+                                            id="newsection")
+                                yield Button("Add", id="addsection")
+                            with Horizontal(classes="toolbar"):
+                                yield Input(placeholder="gguf file path on server",
+                                            id="newmodel")
+                                yield Button("Browse…", id="browsemodel")
+                                yield Button("Add model", id="addsectionmodel")
+                            with Horizontal(classes="toolbar"):
+                                yield Input(placeholder="new name to duplicate this section",
+                                            id="dupsectionname")
+                                yield Button("Duplicate section", id="dupsection")
+                        with Vertical(id="rawconfigwrap"):
+                            yield Static("", id="rawhint")
+                            yield TextArea("", id="rawconfig", show_line_numbers=True)
+                with TabPane("test", id="tab-test"):
+                    with Horizontal(classes="toolbar"):
+                        yield Select([], id="testmodel", prompt="model", classes="grow")
+                        yield Select([(str(n), n) for n in (32, 64, 128, 256, 512, 1024, 2048)],
+                                     value=int(self.cfg.get("test_max_tokens", 256)),
+                                     allow_blank=False, id="testmaxtokens")
+                        yield Select([(str(v), v) for v in (0.0, 0.1, 0.2, 0.4, 0.6, 0.8, 1.0)],
+                                     value=float(self.cfg.get("test_temperature", 0.2)),
+                                     allow_blank=False, id="testtemp")
+                        yield Checkbox("stream", value=bool(self.cfg.get("test_stream", True)),
+                                       id="teststream")
+                    with VerticalScroll(id="testscroll"):
+                        yield TextArea("Reply with exactly one word: ok", id="testprompt")
+                        with Horizontal(id="test-btns", classes="toolbar"):
+                            yield Button("Send prompt", id="testbtn", variant="success")
+                            yield Button("Stop", id="testcancel", variant="error")
+                            yield Button("Clear", id="testclear")
+                        yield Static("", id="testmeta")
+                        yield Static("", id="testresult", markup=False)
+        yield Static("ready", id="statusbar")
+        yield Footer()
+
+    def on_mount(self) -> None:
+        self._apply_theme()
+        models = self.query_one("#models-table", DataTable)
+        models.add_columns("model", "state", "ctx", "source")
+        self.query_one("#files-table", DataTable).add_columns("file", "size")
+        self.query_one("#repos-table", DataTable).add_columns("repo", "downloads", "task")
+        self.query_one("#instrepos", DataTable).add_columns("repo", "downloads", "task")
+        self.query_one("#instfiles", DataTable).add_columns("file", "size")
+        self._update_chips()
+        self._set_status("ready — connecting…")
+        self.set_interval(1.0, self._tick)
+        self._apply_responsive()
+        self._apply_engine_ui()
+        self._refresh_server_select()
+        self.connect()
+        self.hf_search()
+        if bool(self.cfg.get("log_auto", False)):
+            self._set_log_auto(True)
+
+    def on_unmount(self) -> None:
+        self._closing = True
+
+    def on_resize(self, event) -> None:
+        self._apply_responsive(event.size.width, event.size.height)
+
+    def _apply_responsive(self, width: int | None = None,
+                          height: int | None = None) -> None:
+        try:
+            width = self.size.width if width is None else width
+            height = self.size.height if height is None else height
+        except Exception:
+            return
+        screen = self.screen
+        screen.set_class(width >= 110, "wide")
+        screen.set_class(width < 110, "narrow")
+        screen.set_class(width < 76, "tiny")
+        screen.set_class(width < 45, "micro")
+        screen.set_class(height < 30, "short")
+        try:
+            sidebar = self.query_one("#sidebar")
+            if width < 104:
+                sidebar.add_class("sidebar-hidden")
+            elif not self._sidebar_hidden_by_user:
+                sidebar.remove_class("sidebar-hidden")
+        except Exception:
+            pass
+
+    def _tick(self) -> None:
+        try:
+            self.query_one("#clock", Static).update(time.strftime("%H:%M:%S"))
+        except Exception:
+            pass
+
+    def _update_chips(self) -> None:
+        try:
+            conn = self.query_one("#connchip", Static)
+            if self.backend_up:
+                conn.update("[green]●[/green] backend up")
+            else:
+                conn.update("[red]●[/red] backend down")
+            ssh = self.query_one("#sshchip", Static)
+            if self.ssh_ok:
+                ssh.update("[green]●[/green] ssh ok")
+            else:
+                ssh.update("[red]●[/red] ssh")
+        except Exception:
+            pass
+
+    def _set_status(self, text: str) -> None:
+        self._status_text = text
+        self._last_status = text
+        try:
+            self.query_one("#statusbar", Static).update(text)
+        except Exception:
+            pass
+
+    # ---------------- actions ----------------
+
+    def action_toggle_sidebar(self) -> None:
+        try:
+            sidebar = self.query_one("#sidebar")
+            hidden = sidebar.has_class("sidebar-hidden")
+            sidebar.set_class(not hidden, "sidebar-hidden")
+            self._sidebar_hidden_by_user = not hidden
+        except Exception:
+            pass
+
+    def action_refresh_all(self) -> None:
+        self.connect()
+
+    def action_show_help(self) -> None:
+        self.push_screen(HelpScreen())
+
+    def action_settings(self) -> None:
+        self.open_settings()
+
+    def action_theme(self) -> None:
+        self.pick_theme()
+
+    def action_show_logs(self) -> None:
+        self.query_one("#mainpane", TabbedContent).active = "tab-status"
+        try:
+            self.query_one("#logarea", TextArea).focus()
+        except Exception:
+            pass
+
+    def action_tab_status(self) -> None:
+        self.query_one("#mainpane", TabbedContent).active = "tab-status"
+
+    def action_tab_download(self) -> None:
+        self.query_one("#mainpane", TabbedContent).active = "tab-download"
+
+    def action_tab_install(self) -> None:
+        self.query_one("#mainpane", TabbedContent).active = "tab-install"
+
+    def action_tab_config(self) -> None:
+        self.query_one("#mainpane", TabbedContent).active = "tab-config"
+
+    def action_tab_test(self) -> None:
+        self.query_one("#mainpane", TabbedContent).active = "tab-test"
+
+    def action_tab_settings(self) -> None:
+        self.action_settings()
+
+    # ---------------- ssh plumbing ----------------
+
+    async def _ssh(self, cmd: str, timeout: float = 60) -> tuple[int, str, str]:
+        args = [
+            "ssh",
+            "-o", "BatchMode=yes",
+            "-o", "ConnectTimeout=8",
+        ]
+        if os.name != "nt":
+            # connection multiplexing via a unix domain socket; the bundled
+            # Win32-OpenSSH client does not support ControlMaster/ControlPath
+            digest = hashlib.sha1(
+                f"{self.ssh_user}@{self.ssh_host}:{self.ssh_port}".encode()).hexdigest()[:12]
+            args += [
+                "-o", "ControlMaster=auto",
+                "-o", f"ControlPath=/tmp/llamatui-cm-{digest}",
+                "-o", "ControlPersist=300",
+            ]
+        args += [
+            "-p", str(self.ssh_port),
+            f"{self.ssh_user}@{self.ssh_host}", cmd,
+        ]
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *args, stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE)
+        except FileNotFoundError:
+            hint = (" — install the Windows OpenSSH client "
+                    "(Settings → System → Optional features)"
+                    if os.name == "nt" else "")
+            return 127, "", f"ssh executable not found{hint}"
+        try:
+            out_b, err_b = await asyncio.wait_for(proc.communicate(), timeout)
+        except asyncio.TimeoutError:
+            proc.kill()
+            await proc.wait()
+            return 124, "", f"ssh timeout after {timeout}s"
+        return proc.returncode or 0, out_b.decode(errors="replace"), err_b.decode(errors="replace")
+
+    async def _ssh_value(self, cmd: str, timeout: float = 30) -> tuple[int, str]:
+        rc, out, err = await self._ssh(cmd, timeout)
+        return rc, (out.strip() if rc == 0 else err.strip())
+
+    def _remote_exists(self, path: str) -> Any:
+        return self._ssh(f"test -e {shlex.quote(path)} && echo EXISTS || echo MISSING")
+
+    # ---------------- global events ----------------
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        bid = event.button.id or ""
+        if bid.startswith("del-"):
+            self._collect_keys()
+            try:
+                self.ini.remove(int(bid[4:]))
+            except (ValueError, IndexError):
+                return
+            self._mark_dirty()
+            self.render_keys()
+            self._set_status("setting removed — press Save to write")
+            return
+        if bid.startswith("pick-"):
+            self.pick_existing_value(int(bid[5:]))
+            return
+
+        routes = {
+            "connect": self._connect_from_sidebar,
+            "opensettings": self.open_settings,
+            "servernew": self.new_server_profile,
+            "serverdelete": self.delete_server_profile,
+            "restart": self.ask_restart,
+            "testssh": self._test_ssh_from_sidebar,
+            "logs": self.fetch_logs,
+            "refresh": self.action_refresh_all,
+            "theme": self.pick_theme,
+            "refreshlogs": self.fetch_logs,
+            "loadmodel": self.load_selected_model,
+            "unloadmodel": self.unload_selected_model,
+            "usetest": self.use_selected_for_test,
+            "useconfig": self.use_selected_for_config,
+            "scanlocal": self.scan_local_models,
+            "hfsearchbtn": self.hf_search,
+            "dlbtn": self.start_download,
+            "dlcancel": self.cancel_download,
+            "instsearchbtn": self.inst_search,
+            "instcheck": self.inst_features,
+            "instguess": self.inst_guess,
+            "instinstall": self.inst_install,
+            "instcancel": self.cancel_install,
+            "applyrecipe": self.preview_recipe,
+            "inireload": self.load_ini,
+            "inisave": self.save_ini,
+            "inisaverestart": self.save_and_restart,
+            "ocsync": self.sync_opencode_models,
+            "delsection": self.delete_section,
+            "addkey": self.add_key,
+            "pickkey": self.pick_new_key,
+            "addsection": lambda: self.add_section(None),
+            "addsectionmodel": lambda: self.add_section(
+                self.query_one("#newmodel", Input).value.strip() or None),
+            "browsemodel": self.browse_model,
+            "dupsection": self.duplicate_section,
+            "testbtn": self.send_test,
+            "testclear": self.clear_test,
+            "testcancel": self.cancel_test,
+        }
+        handler = routes.get(bid)
+        if handler:
+            handler()
+
+    def _connect_from_sidebar(self) -> None:
+        self.backend_url = normalize_url(
+            self.query_one("#backendurl", Input).value)
+        self._persist()
+        self.connect()
+
+    def _test_ssh_from_sidebar(self) -> None:
+        self.ssh_user = self.query_one("#sshuser", Input).value.strip() or self.ssh_user
+        self.ssh_host = self.query_one("#sshhost", Input).value.strip() or self.ssh_host
+        self._persist()
+        self.test_ssh()
+
+    def on_input_changed(self, event: Input.Changed) -> None:
+        iid = event.input.id or ""
+        if iid.startswith("kv-") and not self._rendering:
+            try:
+                idx = int(iid[3:])
+            except ValueError:
+                idx = -1
+            current = next((v for i, _k, v in self.ini.kv_items(self._rendered_section)
+                            if i == idx), None)
+            if current is not None and current != event.value:
+                self._mark_dirty()
+        elif iid == "keyfilter":
+            self._collect_keys()
+            self.render_keys()
+        elif iid == "logfilter":
+            self._render_logs()
+        elif iid == "filefilter":
+            self._render_hf_files()
+        elif iid == "instfilefilter":
+            self._render_inst_files()
+
+    def on_input_submitted(self, event: Input.Submitted) -> None:
+        iid = event.input.id or ""
+        if iid == "hfsearch":
+            self.hf_search()
+        elif iid == "instsearch":
+            self.inst_search()
+        elif iid == "newkey":
+            self.add_key()
+        elif iid == "newvalue":
+            self.add_key()
+        elif iid == "newsection":
+            self.add_section(None)
+        elif iid == "newmodel":
+            self.add_section(event.value.strip() or None)
+        elif iid == "dupsectionname":
+            self.duplicate_section()
+        elif iid == "logfilter":
+            self._render_logs()
+
+    def on_select_changed(self, event: Select.Changed) -> None:
+        iid = event.select.id or ""
+        if iid == "serverselect":
+            if not self._loading_server_select:
+                value = select_value(event.select)
+                if value:
+                    self.switch_server(value)
+        elif iid == "sectionselect" and select_value(event.select):
+            self._collect_keys()
+            self.render_keys()
+        elif iid == "instmodel" and select_value(event.select):
+            self.inst_features()
+        elif iid == "recipe" and select_value(event.select) in RECIPES:
+            self._recipe_desc(RECIPES[select_value(event.select)])
+        elif iid == "hfquick" and select_value(event.select):
+            query = select_value(event.select)
+            self.query_one("#hfsearch", Input).value = query
+            self.hf_search()
+        elif iid == "hfsort":
+            self.cfg["hf_sort"] = select_value(event.select) or "downloads"
+            self._persist()
+        elif iid == "hflimit":
+            self.cfg["hf_limit"] = int(select_value(event.select) or 25)
+            self._persist()
+        elif iid == "quantfilter":
+            self._render_hf_files()
+        elif iid == "insttype":
+            self._render_inst_files()
+        elif iid == "testmaxtokens":
+            self.cfg["test_max_tokens"] = int(select_value(event.select) or 256)
+            self._persist()
+        elif iid == "testtemp":
+            self.cfg["test_temperature"] = float(select_value(event.select) or 0.2)
+            self._persist()
+        elif iid == "testmodel":
+            pass
+
+    def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
+        iid = event.checkbox.id or ""
+        if iid == "logfollow":
+            self.cfg["log_follow"] = bool(event.value)
+            self._render_logs()
+            self._persist()
+        elif iid == "logauto":
+            self.cfg["log_auto"] = bool(event.value)
+            self._set_log_auto(bool(event.value))
+            self._persist()
+        elif iid == "teststream":
+            self.cfg["test_stream"] = bool(event.value)
+            self._persist()
+
+    def _set_log_auto(self, enabled: bool) -> None:
+        if self._log_timer is not None:
+            try:
+                self._log_timer.stop()
+            except Exception:
+                pass
+            self._log_timer = None
+        if enabled:
+            self._log_timer = self.set_interval(8.0, self.fetch_logs)
+
+    def on_data_table_row_highlighted(self, event: DataTable.RowHighlighted) -> None:
+        if event.data_table.id == "models-table":
+            row = event.cursor_row
+            if 0 <= row < len(self._models):
+                self._selected_model_id = str(self._models[row].get("id", ""))
+                self._show_model_details(self._models[row])
+
+    def on_data_table_row_selected(self, event: DataTable.RowSelected) -> None:
+        tid = event.data_table.id
+        if tid == "models-table":
+            row = event.cursor_row
+            if 0 <= row < len(self._models):
+                self._selected_model_id = str(self._models[row].get("id", ""))
+                self._show_model_details(self._models[row])
+        elif tid == "repos-table":
+            row = event.cursor_row
+            if 0 <= row < len(self._hf_repos):
+                self._hf_repo = str(self._hf_repos[row].get("id", ""))
+                self.hf_files()
+        elif tid == "files-table":
+            row = event.cursor_row
+            if 0 <= row < len(self._visible_hf_files()):
+                self._set_status(f"selected {self._visible_hf_files()[row]['path']} — press Download")
+        elif tid == "instrepos":
+            row = event.cursor_row
+            if 0 <= row < len(self._inst_repos):
+                self._inst_repo = str(self._inst_repos[row].get("id", ""))
+                self.inst_files()
+        elif tid == "instfiles":
+            files = self._visible_inst_files()
+            row = event.cursor_row
+            if 0 <= row < len(files):
+                self.query_one("#inststatus", Static).update(
+                    f"selected {files[row]['path']} — press Install")
+
+    # ---------------- remote restart ----------------
+
+    @work(exclusive=True, group="restart")
+    async def ask_restart(self) -> None:
+        await self._restart_router(confirm=True)
+
+    async def _restart_router(self, confirm: bool) -> None:
+        engine = ENGINES.get(self.engine_id, ENGINES["llama"])
+        if confirm:
+            ok = await self.push_screen_wait(ConfirmScreen(
+                f"Restart {engine.label} server?",
+                f"This kills {engine.label} and every loaded model, then relaunches it.\n\n"
+                "WARNING: any active inference session drops — including opencode "
+                "agents currently talking to this backend. Reconnect them after.\n\n"
+                f"{engine.config_label} changes only take effect after this restart.",
+                danger=True, yes="Restart router"))
+            if not ok:
+                return
+        self._set_status(f"stopping {engine.label} …")
+        # Stop and start MUST be separate ssh commands. The bracketed pattern
+        # keeps pkill from matching this shell's own command line.
+        await self._ssh(stop_command(self.engine_id), timeout=20)
+        self._set_status("starting router …")
+        rc, out, err = await self._ssh(self.router_cmd, timeout=40)
+        self.backend_up = False
+        self._update_chips()
+        if rc != 0:
+            self._set_status(f"router start failed: {short(err, 160)}")
+            self.notify(f"router start failed: {short(err or out, 200)}",
+                        severity="error")
+            return
+        self._set_status("router restarted — waiting for it to answer …")
+        self.notify("router restart sent")
+
+
+
+class LlamaTUI(_Core, BackendMixin, DownloadMixin, ConfigEditorMixin,
+               SettingsTestMixin, App):
+    """The llama.cpp router manager."""
+
+
+def main() -> None:
+    """Console-script entry point (`llama-tui [backend_url]`)."""
+    import sys
+
+    if len(sys.argv) > 1 and sys.argv[1] in ("-h", "--help"):
+        print("usage: llama-tui [backend_url]")
+        print("  backend_url  e.g. https://my-box:8080 — saved to settings")
+        return
+
+    app = LlamaTUI()
+    if len(sys.argv) > 1:
+        app.backend_url = normalize_url(sys.argv[1])
+        app.cfg["backend_url"] = app.backend_url
+        sync_active_profile(app.cfg)
+        save_config(app.cfg)
+    app.run()
+
+
+if __name__ == "__main__":
+    main()

@@ -17,4 +17,5 @@ dependencies = [
 llama-tui = "llama_tui:main"
 
 [tool.setuptools]
-py-modules = ["llama_tui", "llama_themes"]
+packages = ["llama_tui"]
+py-modules = ["llama_themes"]

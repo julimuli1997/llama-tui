@@ -132,7 +132,21 @@ the app offers to create a models.ini preset (and prefills the config tab).
 - recipe presets can be **previewed and toggled per setting** before applying
 - **Save** writes via SSH after making a timestamped `.bak-tui-*` backup on
   the remote box; **Save + Restart** does both in one step
+- **Sync OpenCode** adds every configured preset to your local
+  `~/.config/opencode/opencode.jsonc` provider (see below)
 - **Reload** re-reads the file
+
+**OpenCode sync** — with auto-sync on (the default), every successful
+**Save** adds any missing `models.ini` presets to the `models` map of the
+OpenCode provider in `opencode.jsonc`. Existing model entries are left alone,
+so custom names, limits and variants survive. The first sync creates the
+provider if it does not exist, using the OpenAI-compatible package and the
+configured backend URL (`…/v1`). Sync is additive only: removing a preset from
+`models.ini` does not remove it from OpenCode. Use the **Sync OpenCode**
+button (or `ctrl+p` → “Sync models to OpenCode”) to run it manually. Settings
+lets you override the config path and provider ID, or turn auto-sync off.
+Comments in the JSONC file are preserved, and a
+`opencode.jsonc.bak-llama-tui-*` backup is written before each change.
 
 **Restart button** (sidebar) — kills and relaunches `llama serve`.
 Required for models.ini changes to take effect (no hot-reload in llama.cpp
@@ -183,7 +197,7 @@ without hunting for a button. Press `?` for the key list.
 
 | Path | Purpose |
 |---|---|
-| `~/llama-tui/llama_tui.py` | the app |
+| `~/llama-tui/llama_tui/` | the app package (app, screens, config editor, downloads, sync) |
 | `~/llama-tui/llama_themes.py` | OpenCode palettes |
 | `~/llama-tui/llama-tui` | launcher (no install) |
 | `pyproject.toml` | packaging + `llama-tui` console command |
@@ -191,7 +205,8 @@ without hunting for a button. Press `?` for the key list.
 | `uninstall.sh` | macOS/Linux uninstaller |
 | `build_exe.ps1` | Windows `llama-tui.exe` build |
 | `uninstall.ps1` | Windows uninstaller |
-| `~/.config/llama-tui/settings.json` | backend URL/token, ssh user/host/port, paths, theme, test defaults |
+| `~/.config/llama-tui/settings.json` | backend URL/token, ssh user/host/port, paths, opencode sync, theme, test defaults |
+| `~/.config/opencode/opencode.jsonc` | local provider models synced by **Save** / **Sync OpenCode** |
 | `~/llama-tui/smoke_test.py` | headless parser, theme, resize, picker tests |
 | `~/llama-tui/live_test.py` | read-only test against the real backend + ssh |
 
@@ -200,9 +215,13 @@ Remote side effects:
 - `~/models/*.gguf` and `~/models/templates/*.jinja` (only on explicit Download/Install, or explicit Delete from Disk)
 - `/tmp/llamatui-wget-*.log`, `/tmp/llamatui-wget-*.pid`, `/tmp/llamatui-cm-*` (ssh control socket)
 
+Local side effects:
+- `~/.config/opencode/opencode.jsonc` (only on Save with auto-sync on, or
+  **Sync OpenCode**; backup written first)
+
 ## Tests
 
 ```sh
-~/llama-tui/.venv/bin/python ~/llama-tui/smoke_test.py  # parser, themes, resize, boot
+~/llama-tui/.venv/bin/python ~/llama-tui/smoke_test.py  # parser, opencode sync, themes, resize, boot
 ~/llama-tui/.venv/bin/python ~/llama-tui/live_test.py   # read-only, needs backend + ssh
 ```

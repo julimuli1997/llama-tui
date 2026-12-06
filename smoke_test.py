@@ -1,11 +1,36 @@
 #!/usr/bin/env python3
 """Headless smoke test: INI parser round-trip + app boots without backend."""
 import asyncio
+import json
+import os
+import re
+import stat
 import sys
+import tempfile
+import types
+from unittest.mock import patch
 
 sys.path.insert(0, str(__import__("pathlib").Path(__file__).resolve().parent))
-from llama_tui import IniDoc, LlamaTUI, PickerScreen, THEMES
-from textual.widgets import Input
+from llama_tui import (
+    AUTO_ENGINE,
+    ENGINES,
+    IniDoc,
+    LlamaTUI,
+    PickerScreen,
+    THEMES,
+    engine_from_processes,
+    load_jsonc,
+    load_requests,
+    model_state,
+    parse_models,
+    process_grep_command,
+    resolve_engine,
+    stop_command,
+    strata_config_models,
+    sync_opencode_config,
+    unload_requests,
+)
+from textual.widgets import Input, Select, TextArea
 
 SAMPLE = """version = 1
 
@@ -56,10 +81,665 @@ def test_parser():
     print("parser: OK")
 
 
+def test_opencode_sync():
+    original = """{
+  "$schema": "https://opencode.ai/config.json",
+  // keep this comment
+  "providers": {
+    "llamacpp": {
+      "name": "Local",
+      "settings": {"baseURL": "https://box.example/v1"},
+      "models": {
+        "old": {"name": "Old",}, // trailing comma plus comment
+      },
+    },
+  },
+}
+"""
+    entries = {
+        "old": {"name": "must not overwrite"},
+        "new-model": {
+            "name": "New",
+            "capabilities": {"tools": True},
+            "limit": {"context": 131072, "output": 32768},
+        },
+    }
+    new_text, provider, added = sync_opencode_config(
+        original, "llamacpp", "https://box.example", entries, create_provider=True)
+    assert provider == "llamacpp", provider
+    assert added == ["new-model"], added
+    assert "// keep this comment" in new_text
+    config = load_jsonc(new_text)
+    models = config["providers"]["llamacpp"]["models"]
+    assert models["old"]["name"] == "Old", models["old"]
+    assert models["new-model"]["limit"]["context"] == 131072
+
+    # A missing provider is scaffolded with the OpenAI-compatible package.
+    empty = '{\n  "$schema": "https://opencode.ai/config.json"\n}\n'
+    new_text, provider, added = sync_opencode_config(
+        empty, "llamacpp", "https://box.example", entries, create_provider=True)
+    config = load_jsonc(new_text)
+    remote = config["providers"][provider]
+    assert remote["settings"]["baseURL"] == "https://box.example/v1"
+    assert remote["package"] == "@opencode/ai/providers/openai-compatible"
+    assert sorted(added) == ["new-model", "old"]
+
+    # A provider without a models map gets one; existing fields stay untouched.
+    no_models = '{"providers": {"local": {"name": "Local"}}}'
+    new_text, provider, added = sync_opencode_config(
+        no_models, "local", "http://127.0.0.1:8080", entries, create_provider=False)
+    assert provider == "local" and added == ["old", "new-model"]
+    assert load_jsonc(new_text)["providers"]["local"]["name"] == "Local"
+    print("opencode sync: OK")
+
+
+def test_engines():
+    # explicit configuration always wins
+    assert resolve_engine("strata", {"engine": "basalt"}, {}) == "strata"
+    assert resolve_engine("basalt", {}, {"server": "strata"}) == "basalt"
+    assert resolve_engine("bogus", {}, {}) == "llama"
+    # auto detection: header, health payload, process text; basalt first
+    assert resolve_engine(AUTO_ENGINE, {"engine": "Basalt"}, {}) == "basalt"
+    assert resolve_engine(AUTO_ENGINE, {}, {"server": "strata/0.1"}) == "strata"
+    assert resolve_engine(AUTO_ENGINE, {"status": "ok"}, {"x-engine": "basalt"}) == "basalt"
+    assert resolve_engine(
+        AUTO_ENGINE, {}, {}, "python -m serve.server --engine strata") == "strata"
+    assert resolve_engine(AUTO_ENGINE, {}, {}, "bin/basalt serve; strata") == "basalt"
+    assert resolve_engine(AUTO_ENGINE, {"status": "ok"}, {}, "llama serve") == "llama"
+    assert engine_from_processes("nothing here") == ""
+    print("engine resolve: OK")
+
+    # llama.cpp shape: status dict preserved and enriched
+    llama = parse_models("llama", {"data": [{
+        "id": "m1", "status": {"value": "loaded", "preset": "x"},
+        "context_length": 4096, "source": "/models/m1.gguf"}]})
+    assert llama[0]["id"] == "m1"
+    assert llama[0]["status"]["value"] == "loaded"
+    assert llama[0]["status"]["preset"] == "x"
+    assert llama[0]["context_length"] == 4096
+    assert model_state("llama", llama[0]) == "loaded"
+
+    # Strata shape: models list, flat loaded/context/path fields
+    strata = parse_models("strata", {"models": [{
+        "name": "s1", "loaded": True, "context": 8192, "path": "/s1.gguf"}]})
+    assert strata[0]["id"] == "s1"
+    assert strata[0]["status"] == {"value": "loaded"}
+    assert strata[0]["context_length"] == 8192
+    assert strata[0]["source"] == "/s1.gguf"
+    assert model_state("strata", strata[0]) == "loaded"
+
+    # Basalt shape: data list, status string + limit.context + state fallback
+    basalt = parse_models("basalt", {"data": [
+        {"id": "b1", "status": "loading", "limit": {"context": 16384}},
+        {"id": "b2", "state": "unloaded"},
+    ]})
+    assert basalt[0]["status"]["value"] == "loading"
+    assert basalt[0]["context_length"] == 16384
+    assert basalt[1]["status"]["value"] == "unloaded"
+    assert parse_models("llama", {"data": []}) == []
+    print("engine parse: OK")
+
+    # status strings such as "false" must not read as loaded
+    falsy = parse_models("strata", {"models": [
+        {"name": "f", "loaded": "false", "loading": "0", "failed": "no"}]})
+    assert model_state("strata", falsy[0]) == "?", falsy[0]["status"]
+    truthy = parse_models("strata", {"models": [{"name": "t", "loaded": "yes"}]})
+    assert model_state("strata", truthy[0]) == "loaded"
+
+    # a model id used as the source fallback must not leak into the source column
+    src = parse_models("llama", {"data": [{"model": "/x/y.gguf"}]})
+    assert src[0]["id"] == "/x/y.gguf"
+    assert src[0]["source"] == "-", src[0]
+    print("engine state: OK")
+
+    # request candidates
+    assert load_requests("llama", "m")[0] == ("/models/load", {"model": "m"})
+    assert unload_requests("llama", "m")[0] == ("/models/unload", {"model": "m"})
+    assert load_requests("strata", "s")[0] == ("/v1/load", {"model": "s"})
+    assert unload_requests("strata", "s")[0] == ("/v1/unload", {"model": "s"})
+    assert any(body == {"name": "s"} for _path, body in load_requests("strata", "s"))
+    assert load_requests("basalt", "b")[0] == ("/models/load", {"model": "b"})
+    assert any(body == {"name": "b"} for _path, body in unload_requests("basalt", "b"))
+    print("engine requests: OK")
+
+    # stop patterns match executable position, not arbitrary substrings
+    launches = {
+        "llama": ["/opt/llama.cpp/llama serve", "llama-server",
+                  "llama-server --port 8080"],
+        "strata": ["/home/u/bin/strata --serve", "strata --serve",
+                   "/home/u/bin/strata-hy4 --serve",
+                   "/home/u/bin/strata-inkling"],
+        "basalt": ["bin/basalt serve", "/home/u/bin/basalt serve",
+                   "bin/basalt-vision"],
+    }
+
+    def py_pattern(pattern):
+        # POSIX character classes are not valid Python re syntax.
+        return pattern.replace("[[:alnum:]]", "[A-Za-z0-9]") \
+                      .replace("[[:space:]]", r"\s")
+    noise = ["tail -f /var/log/strata.log", "vim /etc/basalt/config.json",
+             "grep basalt"]
+    for engine_id, pattern in ((eid, ENGINES[eid].stop_pattern)
+                               for eid in ("llama", "strata", "basalt")):
+        cmd = stop_command(engine_id)
+        assert pattern in cmd, (engine_id, cmd)
+        assert "pkill -9 -f" in cmd and "sleep 3" in cmd, cmd
+        py_pat = py_pattern(pattern)
+        assert not re.search(py_pat, cmd), ("self-match", engine_id, cmd)
+        for text in launches[engine_id]:
+            assert re.search(py_pat, text), (engine_id, text, pattern)
+        for text in noise:
+            assert not re.search(py_pat, text), (engine_id, text, pattern)
+    grep = process_grep_command()
+    grep_pattern = grep.split("'")[1]
+    py_grep = py_pattern(grep_pattern)
+    assert "pgrep -af" in grep and "head -5" in grep, grep
+    for text in [line for lines in launches.values() for line in lines]:
+        assert re.search(py_grep, text), (text, grep_pattern)
+    for text in noise:
+        assert not re.search(py_grep, text), (text, grep_pattern)
+    print("engine stop: OK")
+
+
+def test_strata_config_fallback():
+    """An empty Strata model list still offers the configured run model."""
+    cfg = json.dumps({
+        "exe": "component:strata-inkling",
+        "model_name": "inkling-2-mini-sq-10",
+        "args_derived": ["--native", "/models/Inkling-2-Mini-SQ-10.strata",
+                         "--max-context", "32768"],
+    })
+    models = strata_config_models(cfg)
+    assert len(models) == 1, models
+    model = models[0]
+    assert model["id"] == "inkling-2-mini-sq-10", model
+    assert model_state("strata", model) == "unloaded", model
+    assert model["context_length"] == 32768, model
+    assert model["source"] == "/models/Inkling-2-Mini-SQ-10.strata", model
+    loaded = strata_config_models(cfg, True)
+    assert model_state("strata", loaded[0]) == "loaded", loaded
+    # malformed or unnamed configs offer nothing
+    assert strata_config_models("{not json") == []
+    assert strata_config_models({"args": ["--max-context", "1"]}) == []
+    print("strata config fallback: OK")
+
+
+def test_startup_detection():
+    """Auto engine must probe SSH before test_ssh() has run."""
+    from llama_tui.backend import BackendMixin
+
+    class Response:
+        status_code = 200
+        headers = {}
+        content = b"x"
+        text = ""
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url):
+            if str(url).endswith("/health"):
+                return Response({"status": "ok"})
+            return Response({"models": [
+                {"name": "s1", "loaded": True, "context": 8192}]})
+
+    class Fake:
+        configured_engine = AUTO_ENGINE
+        backend_url = "http://example.invalid"
+        engine_id = "llama"
+        backend_up = False
+        ssh_ok = False
+        _models = []
+        _selected_model_id = ""
+        _last_models_refresh = 0.0
+
+        def __init__(self):
+            self.ssh_calls = []
+            self.statuses = []
+
+        def _client_timeout(self, value=12):
+            return None
+
+        def _auth_headers(self):
+            return {}
+
+        async def _ssh(self, cmd, timeout=60):
+            self.ssh_calls.append(cmd)
+            return 0, "1234 /home/u/bin/strata --serve", ""
+
+        def _set_status(self, text):
+            self.statuses.append(text)
+
+        def _update_model_table(self):
+            pass
+
+        def _update_model_selects(self):
+            pass
+
+        def _update_chips(self):
+            pass
+
+        def engine_label(self):
+            return "Strata"
+
+    class BrokenSSH(Fake):
+        async def _ssh(self, cmd, timeout=60):
+            raise RuntimeError("ssh timeout")
+
+    fake = Fake()
+    fake._fetch_models = types.MethodType(BackendMixin._fetch_models, fake)
+
+    async def run():
+        with patch("llama_tui.backend.httpx.AsyncClient", Client):
+            return await fake._fetch_models()
+
+    assert asyncio.run(run()) is True
+    assert fake.ssh_ok is False
+    assert len(fake.ssh_calls) == 1, fake.ssh_calls
+    assert fake.engine_id == "strata", fake.engine_id
+    assert fake._models and fake._models[0]["id"] == "s1"
+
+    fallback = BrokenSSH()
+    fallback._fetch_models = types.MethodType(BackendMixin._fetch_models, fallback)
+    fallback.configured_engine = AUTO_ENGINE
+
+    async def run_broken():
+        with patch("llama_tui.backend.httpx.AsyncClient", Client):
+            return await fallback._fetch_models()
+
+    assert asyncio.run(run_broken()) is True
+    assert fallback.engine_id == "llama", fallback.engine_id
+    print("startup detection: OK")
+
+
+def test_model_state_failure():
+    """A JSON success=false payload must surface in the status bar too."""
+    from llama_tui.backend import BackendMixin
+
+    class Response:
+        status_code = 200
+        content = b"x"
+
+        def json(self):
+            return {"success": False}
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None):
+            return Response()
+
+    class Fake:
+        engine_id = "llama"
+        backend_url = "http://example.invalid"
+
+        def __init__(self):
+            self.statuses = []
+            self.notes = []
+
+        def _client_timeout(self, value=12):
+            return None
+
+        def _auth_headers(self):
+            return {}
+
+        def _set_status(self, text):
+            self.statuses.append(text)
+
+        def notify(self, text, severity=None):
+            self.notes.append((text, severity))
+
+        async def _fetch_models(self):
+            raise AssertionError("must not refresh after a failed action")
+
+    fake = Fake()
+    fake._change_model_state = types.MethodType(
+        BackendMixin._change_model_state, fake)
+
+    async def run():
+        with patch("llama_tui.backend.httpx.AsyncClient", Client):
+            await fake._change_model_state("m1", "load")
+
+    asyncio.run(run())
+    assert any("load failed" in text for text in fake.statuses), fake.statuses
+    assert fake.notes and "load failed" in fake.notes[0][0]
+    print("model-state failure: OK")
+
+
+def test_current_config_text_missing_widget():
+    """JSON engines must never fall back to stale ini_text."""
+    from llama_tui.config_editor import ConfigEditorMixin
+
+    class Fake(ConfigEditorMixin):
+        ini_text = "STALE"
+
+        def is_ini_engine(self):
+            return False
+
+        def query_one(self, *args, **kwargs):
+            raise RuntimeError("no widget")
+
+    assert Fake()._current_config_text() == ""
+    print("config text fallback: OK")
+
+
+def test_server_profiles():
+    """Server profiles: migration, sanitizing, and field round-trips."""
+    from llama_tui.config import (
+        SERVER_FIELDS,
+        active_profile,
+        apply_profile,
+        normalize_server_profiles,
+        save_profile_name,
+        sync_active_profile,
+    )
+
+    flat = {
+        "engine": "strata", "backend_url": "http://box:8081",
+        "backend_token": "tok", "ssh_user": "u", "ssh_host": "h",
+        "ssh_port": "2222", "ini_path": "/s/x.json",
+        "models_dir": "/s/models", "log_path": "/s/log",
+        "router_cmd": "strata serve",
+    }
+
+    # empty servers: migrate the flat settings into one profile
+    cfg = dict(flat)
+    profiles = normalize_server_profiles(cfg)
+    assert len(profiles) == 1, profiles
+    assert cfg["active_server"] == "strata", cfg["active_server"]
+    migrated = profiles[0]
+    assert migrated["name"] == "Strata", migrated
+    assert migrated["ssh_port"] == 2222, migrated
+    assert migrated["opencode_provider"] == "llamacpp", migrated
+    assert set(SERVER_FIELDS) <= set(migrated), migrated
+    assert active_profile(cfg) is migrated
+
+    # invalid active falls back to the first profile
+    cfg["active_server"] = "missing"
+    normalize_server_profiles(cfg)
+    assert cfg["active_server"] == "strata"
+
+    # duplicate ids, missing fields, and invalid engines are sanitized
+    cfg = dict(flat)
+    cfg["servers"] = [
+        {"id": "strata", "name": "A", "engine": "bogus"},
+        {"id": "strata", "name": "B", "engine": "llama", "ssh_port": "x"},
+        {"id": "", "name": ""},
+        "junk",
+    ]
+    profiles = normalize_server_profiles(cfg)
+    ids = [p["id"] for p in profiles]
+    assert len(ids) == 3 and len(set(ids)) == 3, ids
+    assert profiles[0]["engine"] == "auto", profiles[0]
+    assert profiles[1]["ssh_port"] == 22, profiles[1]
+    assert all(p["name"] for p in profiles), profiles
+
+    # sync / apply / rename round-trip keeps ids stable
+    cfg = dict(flat)
+    cfg["servers"] = [
+        {"id": "llama", "name": "llama.cpp", "engine": "llama",
+         "backend_url": "http://l:8080", "backend_token": "",
+         "ssh_user": "u", "ssh_host": "l", "ssh_port": 22,
+         "ini_path": "/l/models.ini", "models_dir": "/l/models",
+         "log_path": "/l/log", "router_cmd": "llama serve",
+         "opencode_provider": "llamacpp"},
+        {"id": "strata", "name": "Strata", "engine": "strata",
+         "backend_url": "http://box:8081", "backend_token": "tok",
+         "ssh_user": "u", "ssh_host": "h", "ssh_port": 2222,
+         "ini_path": "/s/x.json", "models_dir": "/s/models",
+         "log_path": "/s/log", "router_cmd": "strata serve",
+         "opencode_provider": "strata"},
+    ]
+    cfg["active_server"] = "strata"
+    cfg["opencode_provider"] = "strata"
+    normalize_server_profiles(cfg)
+    cfg["backend_url"] = "http://changed:9999"
+    cfg["models_dir"] = "/changed"
+    sync_active_profile(cfg)
+    strata = active_profile(cfg)
+    assert strata["backend_url"] == "http://changed:9999", strata
+    assert strata["opencode_provider"] == "strata", strata
+    assert cfg["servers"][0]["backend_url"] == "http://l:8080"
+    assert apply_profile(cfg, "llama") is True
+    assert cfg["backend_url"] == "http://l:8080"
+    assert cfg["active_server"] == "llama"
+    assert cfg["opencode_provider"] == "llamacpp", cfg["opencode_provider"]
+    assert cfg["ssh_port"] == 22
+    assert apply_profile(cfg, "missing") is False
+    assert save_profile_name(cfg, "Local llama") is True
+    assert cfg["servers"][0]["name"] == "Local llama"
+    assert cfg["servers"][0]["id"] == "llama"
+    assert save_profile_name(cfg, "   ") is False
+    print("server profiles: OK")
+
+
+def test_per_server_provider_sync():
+    """Each server profile syncs into its own OpenCode provider."""
+    from pathlib import Path
+
+    from llama_tui.config_editor import ConfigEditorMixin
+
+    class Fake(ConfigEditorMixin):
+        def __init__(self, path, provider, engine, token, models):
+            self.opencode_config = str(path)
+            self.opencode_provider = provider
+            self.engine_id = engine
+            self.backend_url = "http://100.64.0.10:8081"
+            self.cfg = {"backend_token": token}
+            self._models = models
+            self.ini = IniDoc()
+
+        def is_ini_engine(self):
+            return False
+
+        def engine_label(self):
+            return {"strata": "Strata", "llama": "llama.cpp"}.get(self.engine_id, "x")
+
+    original = """{
+  "$schema": "https://opencode.ai/config.json",
+  // keep this comment
+  "providers": {
+    "llamacpp": {
+      "name": "Local",
+      "settings": {"baseURL": "https://box.example/v1", "apiKey": "no-key-required"},
+      "models": {
+        "mistral-small-3.1-24b": {"name": "Old",}, // trailing comma
+      },
+    },
+  },
+}
+"""
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = Path(tmpdir) / "opencode.jsonc"
+        path.write_text(original)
+        os.chmod(path, 0o644)
+
+        strata = Fake(path, "strata", "strata", "secret-token",
+                      [{"id": "inkling-2-mini-sq-10", "context_length": 32768}])
+        message, severity = strata._sync_opencode_models(explicit=True)
+        assert severity == "information" and "added 1" in message, (message, severity)
+        config = load_jsonc(path.read_text())
+        provider = config["providers"]["strata"]
+        assert provider["name"] == "Strata", provider
+        assert provider["package"] == "@opencode/ai/providers/openai-compatible"
+        assert provider["settings"]["baseURL"] == "http://100.64.0.10:8081/v1"
+        assert provider["settings"]["apiKey"] == "secret-token", provider["settings"]
+        assert "inkling-2-mini-sq-10" in provider["models"]
+        assert provider["models"]["inkling-2-mini-sq-10"]["limit"]["context"] == 32768
+        # the existing provider and its comment survive untouched
+        assert "// keep this comment" in path.read_text()
+        assert config["providers"]["llamacpp"]["models"]["mistral-small-3.1-24b"]["name"] == "Old"
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+        # Same file, llama profile: additive into llamacpp, existing model kept.
+        llama = Fake(path, "llamacpp", "llama", "",
+                     [{"id": "mistral-small-3.1-24b", "context_length": 131072},
+                      {"id": "qwen4-35b-a3b", "context_length": 262144}])
+        message, severity = llama._sync_opencode_models(explicit=True)
+        assert "added 1" in message, (message, severity)
+        config = load_jsonc(path.read_text())
+        models = config["providers"]["llamacpp"]["models"]
+        assert models["mistral-small-3.1-24b"]["name"] == "Old", models["mistral-small-3.1-24b"]
+        assert "qwen4-35b-a3b" in models
+        assert config["providers"]["llamacpp"]["settings"]["apiKey"] == "no-key-required"
+        assert "llamacpp" in config["providers"]
+        assert stat.S_IMODE(os.stat(path).st_mode) == 0o600
+
+        # llama.cpp with a token keeps the env reference; a fresh provider is created.
+        fresh = Path(tmpdir) / "fresh.jsonc"
+        fresh.write_text('{"$schema": "https://opencode.ai/config.json"}\n')
+        env_fake = Fake(fresh, "llamacpp", "llama", "tok",
+                        [{"id": "m", "context_length": 4096}])
+        env_fake._sync_opencode_models(explicit=True)
+        config = load_jsonc(fresh.read_text())
+        assert config["providers"]["llamacpp"]["settings"]["apiKey"] == "{env:LLAMACPP_API_KEY}"
+    print("per-server provider sync: OK")
+
+
+def test_auto_sync_triggers():
+    """Auto-sync fires after fetch/load only when the toggle is on and models were added."""
+    from llama_tui.backend import BackendMixin
+    from llama_tui.config_editor import ConfigEditorMixin
+
+    class SyncFake:
+        opencode_auto_sync = True
+
+        def __init__(self, message):
+            self.message = message
+            self.calls = []
+            self.notes = []
+
+        def _sync_opencode_models(self, explicit=False):
+            self.calls.append(explicit)
+            return self.message, "information"
+
+        def notify(self, message, severity=None):
+            self.notes.append((message, severity))
+
+    fake = SyncFake("opencode: added 1 model(s) to llamacpp · opencode.jsonc")
+    fake._auto_sync_opencode = types.MethodType(
+        ConfigEditorMixin._auto_sync_opencode, fake)
+    fake._auto_sync_opencode()
+    assert fake.calls == [False], fake.calls
+    assert fake.notes and "added 1" in fake.notes[0][0], fake.notes
+
+    quiet = SyncFake("opencode: llamacpp already has 5 model(s)")
+    quiet._auto_sync_opencode = types.MethodType(
+        ConfigEditorMixin._auto_sync_opencode, quiet)
+    quiet._auto_sync_opencode()
+    assert quiet.calls == [False] and quiet.notes == [], quiet.notes
+
+    off = SyncFake(("", ""))
+    off.opencode_auto_sync = False
+    off._auto_sync_opencode = types.MethodType(
+        ConfigEditorMixin._auto_sync_opencode, off)
+    off._auto_sync_opencode()
+    assert off.calls == [], off.calls
+
+    # _fetch_models must not auto-sync; load_ini is the only auto-sync path
+    # (its on/off behavior is covered by the headless app test).
+    class Response:
+        status_code = 200
+        headers = {}
+        content = b"x"
+
+        def json(self):
+            return {"data": [{"id": "s1", "context_length": 8192}]}
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url):
+            return Response()
+
+    class FetchFake(SyncFake):
+        configured_engine = "strata"
+        backend_url = "http://example.invalid"
+        engine_id = "strata"
+        backend_up = False
+        ssh_ok = False
+        _models = []
+        _selected_model_id = ""
+        _last_models_refresh = 0.0
+
+        def _client_timeout(self, value=12):
+            return None
+
+        def _auth_headers(self):
+            return {}
+
+        def _set_status(self, text):
+            pass
+
+        def _update_model_table(self):
+            pass
+
+        def _update_model_selects(self):
+            pass
+
+        def _update_chips(self):
+            pass
+
+        def engine_label(self):
+            return "Strata"
+
+    fetched = FetchFake(("", ""))
+    fetched._fetch_models = types.MethodType(BackendMixin._fetch_models, fetched)
+    fetched._auto_sync_opencode = types.MethodType(
+        ConfigEditorMixin._auto_sync_opencode, fetched)
+
+    async def run_fetch():
+        with patch("llama_tui.backend.httpx.AsyncClient", Client):
+            return await fetched._fetch_models()
+
+    assert asyncio.run(run_fetch()) is True
+    assert fetched.calls == [], fetched.calls
+    assert fetched.notes == [], fetched.notes
+    print("auto-sync triggers: OK")
+
+
+@patch("llama_tui.app.save_config", new=lambda cfg: None)
 async def test_boot():
+    # Keep auto-sync away from the developer's real OpenCode config.
+    smoke_oc_dir = tempfile.mkdtemp(prefix="llama-tui-smoke-")
     app = LlamaTUI()
+    app.opencode_config = os.path.join(smoke_oc_dir, "opencode.jsonc")
     async with app.run_test(size=(140, 45)) as pilot:
         for wid in ("#backendurl", "#connect", "#restart", "#sshuser", "#sshhost",
+                    "#serverselect", "#servernew", "#serverdelete",
                     "#models-table", "#logarea", "#hfsearch", "#repos-table",
                     "#files-table", "#dlbar", "#sectionselect", "#keys",
                     "#newkey", "#newsection", "#testmodel", "#testprompt", "#statusbar",
@@ -72,6 +752,130 @@ async def test_boot():
             if "backend" in getattr(app, "_status_text", "").lower():
                 break
         print("boot: OK, status:", getattr(app, "_status_text", "")[:80])
+
+        # ---- non-INI engines: raw JSON config editor ----
+        # Pin BOTH engine fields so a late auto-detection/connect worker cannot
+        # flip the app back to INI mode while the JSON save path is tested.
+        real_configured_engine = app.configured_engine
+        real_engine_id = app.engine_id
+        app.configured_engine = "strata"
+        app.engine_id = "strata"
+        app._apply_engine_ui()
+        await pilot.pause(0.1)
+        app.query_one("#configwrap")
+        app.query_one("#rawconfig")
+        app.query_one("#rawhint")
+        assert app.query_one("#configwrap").has_class("json-engine")
+        assert app.query_one("#rawconfigwrap")
+        assert app.query_one("#rawconfigwrap").styles.display != "none"
+        assert app.query_one("#configscroll").styles.display == "none"
+        assert app.query_one("#sectionselect").styles.display == "none"
+        assert app.query_one("#recipedesc").styles.display == "none"
+        app._models = [{"id": "strata-model", "context_length": 8192}]
+        app.ini = IniDoc()
+        entries = app._opencode_model_entries()
+        assert entries["strata-model"]["limit"]["context"] == 8192, entries
+        assert entries["strata-model"]["capabilities"] == {"tools": True}, entries
+        # JSON validation is a pure helper
+        assert LlamaTUI._validate_config_json('{"models": []}') == ""
+        assert LlamaTUI._validate_config_json('{"models": [}') != ""
+        assert LlamaTUI._validate_config_json('[]') != ""
+
+        # load_ini keeps the raw document without marking the config dirty
+        real_ssh = app._ssh
+        loaded = '{"models": []}\n'
+
+        async def fake_ssh(cmd, timeout=60):
+            return 0, loaded, ""
+
+        app._ssh = fake_ssh
+        app.load_ini()
+        await pilot.pause(0.4)
+        app._ssh = real_ssh
+        area = app.query_one("#rawconfig", TextArea)
+        assert area.text == loaded, area.text
+        assert app._dirty is False, app._dirty
+        # a real user edit after loading marks it dirty
+        area.insert(" ", area.document.end)
+        await pilot.pause(0.1)
+        assert app._dirty is True, app._dirty
+        # reverting exactly to the loaded document is clean again
+        area.text = loaded
+        await pilot.pause(0.1)
+        assert app._dirty is False, app._dirty
+
+        # JSON save writes the exact text with a backup; invalid JSON writes nothing
+        app.opencode_auto_sync = False
+        saved_commands = []
+
+        async def fake_save_ssh(cmd, timeout=60):
+            saved_commands.append(cmd)
+            return 0, "SAVED", ""
+
+        app._ssh = fake_save_ssh
+        area.text = '{"models": [{"id": "x"}]}\n'
+        await pilot.pause(0.1)
+        assert await app._save_ini_now(confirm=False) is True
+        assert saved_commands and ".bak-tui-" in saved_commands[-1]
+        assert '{"models": [{"id": "x"}]}' in saved_commands[-1]
+        assert app._dirty is False
+        attempted = len(saved_commands)
+        area.text = '{"models": [}'
+        await pilot.pause(0.1)
+        assert await app._save_ini_now(confirm=False) is False
+        assert len(saved_commands) == attempted
+        app._ssh = real_ssh
+        app.opencode_auto_sync = True
+        app._dirty = False
+        app._update_config_label()
+
+        # restore the engine selection captured before the JSON checks
+        app.configured_engine = real_configured_engine
+        app.engine_id = real_engine_id
+        app._apply_engine_ui()
+        await pilot.pause(0.1)
+
+        # engine UI still switches back to INI mode when pinned to llama.cpp
+        app.configured_engine = "llama"
+        app.engine_id = "llama"
+        app._models = []
+        app.ini = IniDoc()
+        app._apply_engine_ui()
+        await pilot.pause(0.1)
+        assert not app.query_one("#configwrap").has_class("json-engine")
+        assert app.query_one("#rawconfigwrap").styles.display == "none"
+        assert app.query_one("#configscroll").styles.display != "none"
+        assert app.query_one("#sectionselect").styles.display != "none"
+        # leave the original engine selection active for the rest of the test
+        app.configured_engine = real_configured_engine
+        app.engine_id = real_engine_id
+        app._apply_engine_ui()
+        await pilot.pause(0.1)
+        print("json config mode: OK")
+
+        # load_ini triggers a best-effort sync only when auto-sync is on.
+        sync_calls = []
+        real_sync = app._sync_opencode_models
+        app._sync_opencode_models = (
+            lambda explicit=False: (sync_calls.append(explicit) or ("", "")))
+
+        async def fake_empty_ini(cmd, timeout=60):
+            return 0, "", ""
+
+        app.opencode_auto_sync = True
+        app._ssh = fake_empty_ini
+        app.load_ini()
+        await pilot.pause(0.5)
+        assert sync_calls == [False], sync_calls
+        sync_calls.clear()
+        app.opencode_auto_sync = False
+        app.load_ini()
+        await pilot.pause(0.5)
+        assert sync_calls == [], sync_calls
+        app._sync_opencode_models = real_sync
+        app._ssh = real_ssh
+        app.opencode_auto_sync = True
+        print("load_ini auto-sync: OK")
 
         # every embedded opencode palette applies
         for name in THEMES:
@@ -108,6 +912,44 @@ async def test_boot():
             assert app.query_one("#mainpane").size.width > 0
         print("resize: OK")
 
+        # ---- server profiles: switching clears backend-scoped state ----
+        from llama_tui.config import normalize_server_profiles
+
+        app.cfg.setdefault("servers", [])
+        normalize_server_profiles(app.cfg)
+        app.cfg["servers"].append({
+            "id": "second", "name": "Second", "engine": "llama",
+            "backend_url": "http://second.invalid:8080", "backend_token": "",
+            "ssh_user": "user", "ssh_host": "second.invalid", "ssh_port": 22,
+            "ini_path": "/home/user/other/models.ini",
+            "models_dir": "/home/user/other",
+            "log_path": "/home/user/other.log",
+            "router_cmd": "llama serve",
+        })
+        app._models = [{"id": "old", "context_length": 1}]
+        app._update_model_table()
+        app._log_raw = "old log"
+        app._dirty = True
+        session_before = app._session
+        app.connect = lambda *args, **kwargs: None
+        with patch("llama_tui.app.save_config") as saved:
+            app.switch_server("second")
+            assert saved.called
+        assert app.active_server == "second", app.active_server
+        assert app.cfg["active_server"] == "second"
+        assert app.cfg["engine"] == "llama", app.cfg["engine"]
+        assert app.engine_id == "llama", app.engine_id
+        assert app.ini_path == "/home/user/other/models.ini", app.ini_path
+        assert app.backend_url == "http://second.invalid:8080", app.backend_url
+        assert app._models == [] and app._selected_model_id == ""
+        assert app._log_raw == "" and app._dirty is False
+        assert app.ini.sections == [] and app.ini_text == ""
+        assert app._session == session_before + 1, app._session
+        assert app.query_one("#serverselect", Select).value == "second"
+        assert (app.query_one("#backendurl", Input).value
+                == "http://second.invalid:8080")
+        print("server switch: OK")
+
         # picker renders and dismisses; its internal method must not override Widget._render
         app.push_screen(PickerScreen("test", [("a", "A", "aa"), ("b", "B", "bb")]))
         await pilot.pause(0.2)
@@ -120,8 +962,41 @@ async def test_boot():
         await pilot.pause(0.1)
         print("picker: OK")
 
+    import shutil
+    shutil.rmtree(smoke_oc_dir, ignore_errors=True)
+
+
+def test_config_permissions():
+    """Settings must be written 0600 and loose modes tightened on load."""
+    from unittest.mock import patch
+    from llama_tui import load_config, save_config
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = __import__("pathlib").Path(tmpdir) / "settings.json"
+        with patch("llama_tui.config.CONFIG_PATH", path):
+            save_config({"backend_token": "test-token"})
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+            assert mode == 0o600, oct(mode)
+            assert not (path.parent / "settings.tmp").exists()
+
+            os.chmod(path, 0o644)
+            load_config()
+            mode = stat.S_IMODE(os.stat(path).st_mode)
+            assert mode == 0o600, oct(mode)
+    print("config permissions: OK")
+
 
 if __name__ == "__main__":
     test_parser()
+    test_opencode_sync()
+    test_engines()
+    test_strata_config_fallback()
+    test_config_permissions()
+    test_startup_detection()
+    test_model_state_failure()
+    test_current_config_text_missing_widget()
+    test_server_profiles()
+    test_per_server_provider_sync()
+    test_auto_sync_triggers()
     asyncio.run(test_boot())
     print("SMOKE PASS")

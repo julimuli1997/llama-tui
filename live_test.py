@@ -3,8 +3,9 @@
 no restarts, no downloads."""
 import asyncio
 import sys
+from pathlib import Path
 
-sys.path.insert(0, "/Users/user/llama-tui")
+sys.path.insert(0, str(Path(__file__).resolve().parent))
 from llama_tui import LlamaTUI
 
 
