@@ -339,4 +339,5 @@ def merged_config() -> dict:
     engine = str(cfg.get("engine") or AUTO_ENGINE).strip().lower()
     cfg["engine"] = engine if engine in ENGINE_IDS else AUTO_ENGINE
     normalize_server_profiles(cfg)
+    apply_profile(cfg, cfg["active_server"])
     return cfg

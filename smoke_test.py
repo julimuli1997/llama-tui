@@ -623,6 +623,39 @@ def test_server_profiles():
     print("server profiles: OK")
 
 
+def test_merged_config_active_profile():
+    """Startup merge pushes the active profile's fields onto the flat config."""
+    from llama_tui.config import (
+        apply_profile,
+        normalize_server_profiles,
+    )
+
+    profiles = [
+        {"id": "first", "name": "First", "engine": "llama",
+         "backend_url": "http://first:8080", "backend_token": "",
+         "ssh_user": "u", "ssh_host": "first", "ssh_port": 22,
+         "ini_path": "/first/models.ini", "models_dir": "/first/models",
+         "log_path": "/first/log", "router_cmd": "llama serve"},
+        {"id": "second", "name": "Second", "engine": "strata",
+         "backend_url": "http://second:8081", "backend_token": "t2",
+         "ssh_user": "v", "ssh_host": "second", "ssh_port": 2222,
+         "ini_path": "/second/x.json", "models_dir": "/second/models",
+         "log_path": "/second/log", "router_cmd": "strata serve"},
+    ]
+    cfg = {"servers": profiles, "active_server": "second"}
+    normalize_server_profiles(cfg)
+    assert apply_profile(cfg, cfg["active_server"]) is True
+    assert cfg["backend_url"] == "http://second:8081", cfg["backend_url"]
+    assert cfg["ssh_host"] == "second", cfg["ssh_host"]
+    assert cfg["ssh_user"] == "v", cfg["ssh_user"]
+    assert cfg["ssh_port"] == 2222, cfg["ssh_port"]
+    assert cfg["ini_path"] == "/second/x.json", cfg["ini_path"]
+    assert cfg["models_dir"] == "/second/models", cfg["models_dir"]
+    assert "second" in str(cfg["log_path"])
+    assert cfg["engine"] == "strata", cfg["engine"]
+    print("merged config active profile: OK")
+
+
 def test_engine_configs():
     """Per-engine config slots: migration, round-trips, Ollama isolation."""
     from llama_tui.config import (
@@ -1408,6 +1441,7 @@ if __name__ == "__main__":
     test_model_state_failure()
     test_current_config_text_missing_widget()
     test_server_profiles()
+    test_merged_config_active_profile()
     test_engine_configs()
     test_profile_engine_configs_authoritative()
     test_config_text_strings_only()
