@@ -347,6 +347,9 @@ class DownloadMixin:
 
     @work(group="dl")
     async def start_download(self) -> None:
+        if not str(self.models_dir or "").strip():
+            self.notify("set models dir in settings first", severity="error")
+            return
         if "dl" in self._active_downloads:
             self.notify("a download is already running", severity="warning")
             return
@@ -418,6 +421,9 @@ class DownloadMixin:
         if not self.is_ini_engine():
             self.notify("install presets are llama.cpp only — edit the JSON config in the "
                         "Config tab", severity="warning")
+            return
+        if not str(self.models_dir or "").strip():
+            self.notify("set models dir in settings first", severity="error")
             return
         if "inst" in self._active_downloads:
             self.notify("an install download is already running", severity="warning")
@@ -651,9 +657,13 @@ class DownloadMixin:
         script = (
             "for p in " + " ".join(shlex.quote(kvs[k]) for k in keys)
             + "; do if test -e \"$p\"; then stat -c %s \"$p\"; else echo MISSING; fi; done;"
-            + f" echo ---SIBLINGS---; find {shlex.quote(self.models_dir)} -maxdepth 3 "
-              f"-iname '*{stem}*' 2>/dev/null | head -20"
         )
+        models_dir = str(self.models_dir or "").strip()
+        if models_dir:
+            script += (
+                f" echo ---SIBLINGS---; find {shlex.quote(models_dir)} -maxdepth 3 "
+                f"-iname '*{stem}*' 2>/dev/null | head -20"
+            )
         rc, out, err = await self._ssh(script, timeout=30)
         if rc != 0:
             widget.update(f"[red]ssh failed:[/red] {escape(short(err, 150))}")
@@ -758,6 +768,9 @@ class DownloadMixin:
     @work(exclusive=True, group="local")
     async def scan_local_models(self) -> None:
         """List .gguf files on the server that are not in models.ini."""
+        if not str(self.models_dir or "").strip():
+            self.notify("set models dir in settings first", severity="error")
+            return
         self._set_status("scanning server for model files …")
         registered = set()
         shard_prefixes = set()

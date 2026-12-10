@@ -10,19 +10,15 @@ CONFIG_PATH = Path.home() / ".config" / "llama-tui" / "settings.json"
 HF_API = "https://huggingface.co/api"
 
 DEFAULTS: dict[str, Any] = {
-    "backend_url": "https://your-host.tailnet.ts.net",
+    "backend_url": "http://localhost:8080",
     "backend_token": "",
-    "ssh_user": "user",
-    "ssh_host": "your-host.tailnet.ts.net",
+    "ssh_user": "",
+    "ssh_host": "localhost",
     "ssh_port": 22,
-    "ini_path": "/home/user/models/models.ini",
-    "models_dir": "/home/user/models",
-    "log_path": "/home/user/llama-serve.log",
-    "router_cmd": (
-        "cd /home/user && setsid nohup "
-        "/home/user/llama.cpp-b12977/llama-b12977/llama serve "
-        "> /home/user/llama-serve.log 2>&1 < /dev/null &"
-    ),
+    "ini_path": "",
+    "models_dir": "",
+    "log_path": "",
+    "router_cmd": "",
     "theme": "opencode",
     "theme_mode": "dark",
     "hf_sort": "downloads",

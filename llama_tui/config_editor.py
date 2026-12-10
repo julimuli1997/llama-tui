@@ -330,6 +330,9 @@ class ConfigEditorMixin:
 
     @work(exclusive=True, group="cfg")
     async def browse_model(self) -> None:
+        if not str(self.models_dir or "").strip():
+            self.notify("set models dir in settings first", severity="error")
+            return
         self._set_status("listing .gguf files on the server …")
         rc, out, err = await self._ssh(
             f"find {shlex.quote(self.models_dir)} -maxdepth 4 -type f -name '*.gguf' "
