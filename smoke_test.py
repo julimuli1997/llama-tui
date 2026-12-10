@@ -1448,6 +1448,115 @@ def test_config_corruption():
     print("config corruption: OK")
 
 
+def test_download_single_flight():
+    """Pending reservation blocks a second start before any await."""
+    from llama_tui.downloads import DownloadMixin
+
+    class Fake(DownloadMixin):
+        def __init__(self):
+            self._active_downloads = {}
+            self._notified = []
+
+        def notify(self, message, **kwargs):
+            self._notified.append((message, kwargs))
+
+        def is_ini_engine(self):
+            return True
+
+    fake = Fake()
+    assert fake._reserve_download("dl") is True
+    assert fake._reserve_download("dl") is False
+    fake._active_downloads.pop("dl", None)
+
+    fake._active_downloads["dl"] = DownloadMixin._pending_download_marker()
+    asyncio.run(DownloadMixin.start_download.__wrapped__(fake))
+    assert fake._notified and "already running" in fake._notified[-1][0], fake._notified
+
+    fake._active_downloads["inst"] = DownloadMixin._pending_download_marker()
+    asyncio.run(DownloadMixin.inst_install.__wrapped__(fake))
+    assert "install download is already running" in fake._notified[-1][0], fake._notified
+
+    class FakeEarly(Fake):
+        ssh_ok = False
+
+        def _visible_hf_files(self):
+            return []
+
+        def query_one(self, *args, **kwargs):
+            class Cursor:
+                cursor_row = -1
+
+            return Cursor()
+
+    early = FakeEarly()
+    asyncio.run(DownloadMixin.start_download.__wrapped__(early))
+    assert "dl" not in early._active_downloads, early._active_downloads
+
+    # Cancel during _prepare_destination must stop before wget is spawned.
+    class CancelDuringPrepare(Fake):
+        ssh_ok = True
+
+        def __init__(self):
+            super().__init__()
+            self._download_cancelled = set()
+            self._hf_files = None
+            self.ssh_calls = []
+
+        def _visible_hf_files(self):
+            return [{"path": "repo/model.gguf", "size": 10}]
+
+        def _download_dest(self, filename, prefer_templates=False):
+            return "/remote/" + filename
+
+        def _file_shards(self, files, selected):
+            return [selected]
+
+        def _set_status(self, message):
+            self._notified.append(("status:" + message, {}))
+
+        async def _ssh(self, *args, **kwargs):
+            self.ssh_calls.append(args)
+            return 0, "", ""
+
+        async def _prepare_destination(self, dest, size):
+            # Simulates cancel_download landing while the user decides.
+            self._download_cancelled.add("dl")
+            self._active_downloads.pop("dl", None)
+            return "fresh"
+
+        def query_one(self, *args, **kwargs):
+            class Widget:
+                cursor_row = 0
+                value = ""
+
+                def update(self, *a, **k):
+                    pass
+
+            return Widget()
+
+    canceling = CancelDuringPrepare()
+    asyncio.run(DownloadMixin.start_download.__wrapped__(canceling))
+    assert canceling.ssh_calls == [], canceling.ssh_calls
+    assert "dl" not in canceling._active_downloads, canceling._active_downloads
+
+    # _run_download itself refuses a pre-cancelled key without any SSH.
+    direct = Fake()
+    direct._download_cancelled = {"dl"}
+    direct.ssh_calls = []
+
+    async def record_ssh(*args, **kwargs):
+        direct.ssh_calls.append(args)
+        return 0, "", ""
+
+    direct._ssh = record_ssh
+    ok = asyncio.run(DownloadMixin._run_download(
+        direct, "dl", "https://example/x", "/remote/x", 10,
+        "#dlbar", "#dlstatus", "x"))
+    assert ok is False
+    assert direct.ssh_calls == [], direct.ssh_calls
+    print("download single flight: OK")
+
+
 def test_config_permissions():
     """Settings must be written 0600 and loose modes tightened on load."""
     from unittest.mock import patch
@@ -1475,6 +1584,7 @@ if __name__ == "__main__":
     test_engines()
     test_strata_config_fallback()
     test_config_corruption()
+    test_download_single_flight()
     test_config_permissions()
     test_startup_detection()
     test_model_state_failure()

@@ -345,73 +345,92 @@ class DownloadMixin:
         shards.sort(key=part)
         return shards or [selected]
 
+    @staticmethod
+    def _pending_download_marker() -> dict:
+        """Placeholder reserving a download slot before the first await."""
+        return {"dest": "", "pid": "", "log": "", "pidfile": "",
+                "t0": time.time(), "last_t": time.time(), "last_done": 0}
+
+    def _reserve_download(self, key: str) -> bool:
+        """Claim a download slot. False when one is already active or pending."""
+        if key in self._active_downloads:
+            return False
+        self._active_downloads[key] = self._pending_download_marker()
+        return True
+
     @work(group="dl")
     async def start_download(self) -> None:
-        if "dl" in self._active_downloads:
+        if not self._reserve_download("dl"):
             self.notify("a download is already running", severity="warning")
             return
-        files = self._visible_hf_files()
         try:
-            row = self.query_one("#files-table", DataTable).cursor_row
-        except Exception:
-            row = -1
-        if not (0 <= row < len(files)):
-            self.notify("pick a file first", severity="error")
-            return
-        if not self.ssh_ok:
-            self.notify("ssh not verified — press Test SSH", severity="error")
-            return
-        self._download_cancelled.discard("dl")
-        selected = files[row]
-        shards = self._file_shards(self._hf_files or files, selected)
-        total_size = sum(int(f.get("size") or 0) for f in shards)
-        overall_base = 0
-        first_dest = ""
-        for index, f in enumerate(shards):
-            fname = Path(str(f["path"])).name
-            dest = self._download_dest(fname)
-            if index == 0:
-                first_dest = dest
-            size = int(f.get("size") or 0)
-            plan = await self._prepare_destination(dest, size)
-            if plan == "cancel":
-                self._set_status("download cancelled")
+            files = self._visible_hf_files()
+            try:
+                row = self.query_one("#files-table", DataTable).cursor_row
+            except Exception:
+                row = -1
+            if not (0 <= row < len(files)):
+                self.notify("pick a file first", severity="error")
                 return
-            if plan == "skip":
-                overall_base += size
-                continue
-            url = f"https://huggingface.co/{self._hf_repo}/resolve/main/{f['path']}"
-            label = fname if len(shards) == 1 else f"{fname} ({index + 1}/{len(shards)})"
-            ok = await self._run_download(
-                "dl", url, dest, size, "#dlbar", "#dlstatus", label,
-                overall_total=total_size, overall_base=overall_base)
-            if not ok:
+            if not self.ssh_ok:
+                self.notify("ssh not verified — press Test SSH", severity="error")
+                return
+            self._download_cancelled.discard("dl")
+            selected = files[row]
+            shards = self._file_shards(self._hf_files or files, selected)
+            total_size = sum(int(f.get("size") or 0) for f in shards)
+            overall_base = 0
+            first_dest = ""
+            for index, f in enumerate(shards):
+                fname = Path(str(f["path"])).name
+                dest = self._download_dest(fname)
+                if index == 0:
+                    first_dest = dest
+                size = int(f.get("size") or 0)
+                plan = await self._prepare_destination(dest, size)
                 if "dl" in self._download_cancelled:
-                    self._set_status("download cancelled (partial file kept for resume)")
-                    self.query_one("#dlstatus", Static).update(
-                        "cancelled — partial file kept for resume")
+                    self._set_status("download cancelled")
+                    return
+                if plan == "cancel":
+                    self._set_status("download cancelled")
+                    return
+                if plan == "skip":
+                    overall_base += size
+                    continue
+                url = f"https://huggingface.co/{self._hf_repo}/resolve/main/{f['path']}"
+                label = fname if len(shards) == 1 else f"{fname} ({index + 1}/{len(shards)})"
+                ok = await self._run_download(
+                    "dl", url, dest, size, "#dlbar", "#dlstatus", label,
+                    overall_total=total_size, overall_base=overall_base)
+                if not ok:
+                    if "dl" in self._download_cancelled:
+                        self._set_status("download cancelled (partial file kept for resume)")
+                        self.query_one("#dlstatus", Static).update(
+                            "cancelled — partial file kept for resume")
+                    else:
+                        self._set_status("download incomplete — check the remote wget log")
+                        self.query_one("#dlstatus", Static).update(
+                            "INCOMPLETE — see /tmp/llamatui-wget-*.log on the server")
+                    return
+                overall_base += size
+            self._set_status(f"downloaded {first_dest}")
+            self.notify(f"done: {first_dest}")
+            suffix = f" (+{len(shards) - 1} shards)" if len(shards) > 1 else ""
+            self.query_one("#dlstatus", Static).update(f"complete: {first_dest}{suffix}")
+            if self.is_ini_engine():
+                self.query_one("#newmodel", Input).value = first_dest
+                self.query_one("#newsection", Input).value = self._default_preset_name(first_dest)
+                task = str(self._repo_meta(self._hf_repo).get("pipeline_tag") or "")
+                if task_warning(task):
+                    self.notify(f"saved {first_dest}; {task_warning(task)} — no preset offered",
+                                severity="warning")
                 else:
-                    self._set_status("download incomplete — check the remote wget log")
-                    self.query_one("#dlstatus", Static).update(
-                        "INCOMPLETE — see /tmp/llamatui-wget-*.log on the server")
-                return
-            overall_base += size
-        self._set_status(f"downloaded {first_dest}")
-        self.notify(f"done: {first_dest}")
-        suffix = f" (+{len(shards) - 1} shards)" if len(shards) > 1 else ""
-        self.query_one("#dlstatus", Static).update(f"complete: {first_dest}{suffix}")
-        if self.is_ini_engine():
-            self.query_one("#newmodel", Input).value = first_dest
-            self.query_one("#newsection", Input).value = self._default_preset_name(first_dest)
-            task = str(self._repo_meta(self._hf_repo).get("pipeline_tag") or "")
-            if task_warning(task):
-                self.notify(f"saved {first_dest}; {task_warning(task)} — no preset offered",
-                            severity="warning")
+                    await self._offer_add_preset(first_dest)
             else:
-                await self._offer_add_preset(first_dest)
-        else:
-            self.notify(f"saved {first_dest}; add it to {self.engine_label()} "
-                        "config in the Config tab")
+                self.notify(f"saved {first_dest}; add it to {self.engine_label()} "
+                            "config in the Config tab")
+        finally:
+            self._active_downloads.pop("dl", None)
 
     @work(group="inst")
     async def inst_install(self) -> None:
@@ -419,94 +438,104 @@ class DownloadMixin:
             self.notify("install presets are llama.cpp only — edit the JSON config in the "
                         "Config tab", severity="warning")
             return
-        if "inst" in self._active_downloads:
+        if not self._reserve_download("inst"):
             self.notify("an install download is already running", severity="warning")
             return
-        files = self._visible_inst_files()
         try:
-            row = self.query_one("#instfiles", DataTable).cursor_row
-        except Exception:
-            row = -1
-        if not (0 <= row < len(files)):
-            self.notify("pick a file first", severity="error")
-            return
-        if not self.ssh_ok:
-            self.notify("ssh not verified — press Test SSH", severity="error")
-            return
-        if not await self._confirm_task_compatible(self._hf_repo):
-            return
-        f = files[row]
-        fname = Path(str(f["path"])).name
-        lower = fname.lower()
-        is_template = lower.endswith(".jinja")
-        dest = self._download_dest(fname, prefer_templates=is_template)
-        url = f"https://huggingface.co/{self._inst_repo}/resolve/main/{f['path']}"
-        plan = await self._prepare_destination(dest, int(f["size"]))
-        if plan == "cancel":
-            return
-        if plan == "skip":
-            self.query_one("#inststatus", Static).update(f"already complete: {dest}")
-            return
-        self._download_cancelled.discard("inst")
-        self.query_one("#instbar", ProgressBar).update(progress=0)
-        ok = await self._run_download("inst", url, dest, int(f["size"]),
-                                      "#instbar", "#inststatus", fname)
-        if not ok:
-            self._set_status("install download incomplete")
-            self.query_one("#inststatus", Static).update(
-                "INCOMPLETE — see /tmp/llamatui-wget-*.log on the server")
-            return
+            files = self._visible_inst_files()
+            try:
+                row = self.query_one("#instfiles", DataTable).cursor_row
+            except Exception:
+                row = -1
+            if not (0 <= row < len(files)):
+                self.notify("pick a file first", severity="error")
+                return
+            if not self.ssh_ok:
+                self.notify("ssh not verified — press Test SSH", severity="error")
+                return
+            if not await self._confirm_task_compatible(self._hf_repo):
+                return
+            f = files[row]
+            fname = Path(str(f["path"])).name
+            lower = fname.lower()
+            is_template = lower.endswith(".jinja")
+            dest = self._download_dest(fname, prefer_templates=is_template)
+            url = f"https://huggingface.co/{self._inst_repo}/resolve/main/{f['path']}"
+            self._download_cancelled.discard("inst")
+            plan = await self._prepare_destination(dest, int(f["size"]))
+            if "inst" in self._download_cancelled:
+                self._set_status("install download cancelled")
+                return
+            if plan == "cancel":
+                return
+            if plan == "skip":
+                self.query_one("#inststatus", Static).update(f"already complete: {dest}")
+                return
+            self.query_one("#instbar", ProgressBar).update(progress=0)
+            ok = await self._run_download("inst", url, dest, int(f["size"]),
+                                          "#instbar", "#inststatus", fname)
+            if not ok:
+                self._set_status("install download incomplete")
+                self.query_one("#inststatus", Static).update(
+                    "INCOMPLETE — see /tmp/llamatui-wget-*.log on the server")
+                return
 
-        section = self.inst_current_model()
-        if not section:
-            self.query_one("#inststatus", Static).update(
-                f"complete: {dest} (no model selected — file not wired up)")
-            self.notify(f"downloaded to {dest} (nothing wired up)", severity="warning")
-            return
+            section = self.inst_current_model()
+            if not section:
+                self.query_one("#inststatus", Static).update(
+                    f"complete: {dest} (no model selected — file not wired up)")
+                self.notify(f"downloaded to {dest} (nothing wired up)", severity="warning")
+                return
 
-        if "mmproj" in lower and lower.endswith(".gguf"):
-            options = [("mmproj", "Set as mmproj", "attach vision projector to this preset"),
-                       ("skip", "Skip", "keep the file, change nothing")]
-            title = "Attach vision projector?"
-            body = f"Set mmproj = {dest} on [{section}]?"
-        elif is_template:
-            options = [("template", "Use chat template", "set chat-template-file and enable jinja"),
-                       ("skip", "Skip", "keep the file, change nothing")]
-            title = "Use as chat template?"
-            body = f"Set chat-template-file = {dest} on [{section}]?"
-        else:
-            options = [("replace", "Replace model", "quant swap: point the preset at this file"),
-                       ("draft", "Draft model", "use for speculative decoding"),
-                       ("skip", "Skip", "keep the file, change nothing")]
-            title = "What is this model file for?"
-            body = f"{dest}\n\nChoose how to wire it into [{section}]."
-        choice = await self.push_screen_wait(PickerScreen(
-            title, [(value, label, desc) for value, label, desc in options], subtitle=body))
-        if not choice or choice == "skip":
-            self.query_one("#inststatus", Static).update(
-                f"complete: {dest} (not wired up)")
-            return
-        if choice == "mmproj":
-            self._set_ini_kv(section, "mmproj", dest)
-        elif choice == "template":
-            self._set_ini_kv(section, "chat-template-file", dest)
-            self._set_ini_kv(section, "jinja", "true")
-        elif choice == "replace":
-            self._set_ini_kv(section, "model", dest)
-        elif choice == "draft":
-            self._set_ini_kv(section, "model-draft", dest)
-        self._mark_dirty()
-        if self.current_section() == section:
-            self.render_keys()
-        self.inst_features()
-        self._set_status(f"[{section}] updated — press Save, then Restart to apply")
-        self.notify("wired into models.ini — Save + Restart to apply")
+            if "mmproj" in lower and lower.endswith(".gguf"):
+                options = [("mmproj", "Set as mmproj", "attach vision projector to this preset"),
+                           ("skip", "Skip", "keep the file, change nothing")]
+                title = "Attach vision projector?"
+                body = f"Set mmproj = {dest} on [{section}]?"
+            elif is_template:
+                options = [("template", "Use chat template", "set chat-template-file and enable jinja"),
+                           ("skip", "Skip", "keep the file, change nothing")]
+                title = "Use as chat template?"
+                body = f"Set chat-template-file = {dest} on [{section}]?"
+            else:
+                options = [("replace", "Replace model", "quant swap: point the preset at this file"),
+                           ("draft", "Draft model", "use for speculative decoding"),
+                           ("skip", "Skip", "keep the file, change nothing")]
+                title = "What is this model file for?"
+                body = f"{dest}\n\nChoose how to wire it into [{section}]."
+            choice = await self.push_screen_wait(PickerScreen(
+                title, [(value, label, desc) for value, label, desc in options], subtitle=body))
+            if not choice or choice == "skip":
+                self.query_one("#inststatus", Static).update(
+                    f"complete: {dest} (not wired up)")
+                return
+            if choice == "mmproj":
+                self._set_ini_kv(section, "mmproj", dest)
+            elif choice == "template":
+                self._set_ini_kv(section, "chat-template-file", dest)
+                self._set_ini_kv(section, "jinja", "true")
+            elif choice == "replace":
+                self._set_ini_kv(section, "model", dest)
+            elif choice == "draft":
+                self._set_ini_kv(section, "model-draft", dest)
+            self._mark_dirty()
+            if self.current_section() == section:
+                self.render_keys()
+            self.inst_features()
+            self._set_status(f"[{section}] updated — press Save, then Restart to apply")
+            self.notify("wired into models.ini — Save + Restart to apply")
+        finally:
+            self._active_downloads.pop("inst", None)
 
     async def _run_download(self, key: str, url: str, dest: str, size: int,
                             bar_id: str, status_id: str, label: str,
                             overall_total: int | None = None,
                             overall_base: int = 0) -> bool:
         """wget -c on the remote box with progress polling. True when complete."""
+        # A cancel landing while the destination was being prepared may have
+        # cleared the reservation; never spawn wget after that.
+        if key in self._download_cancelled:
+            return False
         parent = shlex.quote(str(Path(dest).parent))
         quoted_dest = shlex.quote(dest)
         tag = hashlib.sha1(dest.encode()).hexdigest()[:10]
