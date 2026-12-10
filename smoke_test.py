@@ -998,7 +998,7 @@ def test_per_server_provider_sync():
         assert provider["name"] == "Strata", provider
         assert provider["package"] == "@opencode/ai/providers/openai-compatible"
         assert provider["settings"]["baseURL"] == "http://100.64.0.10:8081/v1"
-        assert provider["settings"]["apiKey"] == "secret-token", provider["settings"]
+        assert provider["settings"]["apiKey"] == "{env:STRATA_API_KEY}", provider["settings"]
         assert "inkling-2-mini-sq-10" in provider["models"]
         assert provider["models"]["inkling-2-mini-sq-10"]["limit"]["context"] == 32768
         # the existing provider and its comment survive untouched
