@@ -1054,7 +1054,13 @@ class _Core:
 
     # ---------------- ssh plumbing ----------------
 
-    async def _ssh(self, cmd: str, timeout: float = 60) -> tuple[int, str, str]:
+    async def _ssh(self, cmd: str, timeout: float = 60,
+                   session: int | None = None,
+                   target: tuple[str, str, int] | None = None) -> tuple[int, str, str]:
+        if session is not None and session != self._session:
+            return 130, "", "stale session"
+        user, host, port = (target if target is not None
+                            else (self.ssh_user, self.ssh_host, self.ssh_port))
         args = [
             "ssh",
             "-o", "BatchMode=yes",
@@ -1068,13 +1074,13 @@ class _Core:
                 "-o", f"ControlPath={_ssh_control_path()}",
                 "-o", "ControlPersist=300",
             ]
-        host = str(self.ssh_host or "").strip()
-        user = str(self.ssh_user or "").strip()
+        user = str(user or "").strip()
+        host = str(host or "").strip()
         # An empty ssh_user must not produce "@host": that can never
         # authenticate. Bare host means "use the local ssh config".
         destination = f"{user}@{host}" if user else host
         args += [
-            "-p", str(self.ssh_port),
+            "-p", str(port),
             destination, cmd,
         ]
         try:
@@ -1330,6 +1336,10 @@ class _Core:
         # flip engine_id while the confirm dialog is open.
         engine_id = self.engine_id
         ollama_hint = bool(getattr(self, "_ollama_version_hint", False))
+        # Snapshot the SSH destination too: a profile switch must not redirect
+        # the stop/start commands to another server.
+        session = self._session
+        ssh_target = (self.ssh_user, self.ssh_host, self.ssh_port)
         if ((engine_id == "ollama" or ollama_hint)
                 and "ollama" not in router_cmd.lower()):
             if engine_id != "ollama" and ollama_hint:
@@ -1368,12 +1378,28 @@ class _Core:
                     "so restart is refused — retry the restart to use the new backend",
                     severity="error")
                 return
+            # A profile switch during the dialog moved the stop/start to another
+            # server. Refuse: stopping the wrong box is destructive.
+            if session != self._session:
+                self._set_status(
+                    "session changed while confirming; restart refused — retry")
+                self.notify(
+                    "the server profile changed while the confirm dialog was open, "
+                    "so restart is refused — retry the restart on the new server",
+                    severity="error")
+                return
         self._set_status(f"stopping {engine.label} …")
         # Stop and start MUST be separate ssh commands. The bracketed pattern
         # keeps pkill from matching this shell's own command line.
-        await self._ssh(stop_command(engine_id), timeout=20)
+        rc, _out, err = await self._ssh(
+            stop_command(engine_id), timeout=20, session=session, target=ssh_target)
+        if rc == 130:
+            self._set_status("stale session — restart aborted")
+            self.notify("the server profile changed; restart aborted", severity="error")
+            return
         self._set_status("starting router …")
-        rc, out, err = await self._ssh(self.router_cmd, timeout=40)
+        rc, out, err = await self._ssh(
+            self.router_cmd, timeout=40, session=session, target=ssh_target)
         self.backend_up = False
         self._update_chips()
         if rc != 0:

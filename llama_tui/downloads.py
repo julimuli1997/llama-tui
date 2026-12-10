@@ -281,10 +281,15 @@ class DownloadMixin:
             folder = str(Path(self.models_dir) / "templates")
         return str(Path(folder) / name)
 
-    async def _prepare_destination(self, dest: str, size: int) -> str:
+    async def _prepare_destination(self, dest: str, size: int,
+                                   session: int | None = None,
+                                   target: tuple[str, str, int] | None = None) -> str:
         """Return fresh/resume/restart/skip/cancel for an existing destination."""
         rc, out, _ = await self._ssh(
-            f"stat -c %s {shlex.quote(dest)} 2>/dev/null || echo 0")
+            f"stat -c %s {shlex.quote(dest)} 2>/dev/null || echo 0",
+            session=session, target=target)
+        if rc == 130:
+            return "cancel"
         try:
             existing = int((out.strip().splitlines() or ["0"])[0] or 0)
         except ValueError:
@@ -318,7 +323,10 @@ class DownloadMixin:
             title, [(value, label, desc) for value, label, desc in options],
             subtitle=dest))
         if choice == "restart":
-            await self._ssh(f"rm -f {shlex.quote(dest)}")
+            rc, _out, _err = await self._ssh(
+                f"rm -f {shlex.quote(dest)}", session=session, target=target)
+            if rc == 130:
+                return "cancel"
             return "restart"
         if choice in ("resume", "skip"):
             return choice
@@ -360,6 +368,8 @@ class DownloadMixin:
 
     @work(group="dl")
     async def start_download(self) -> None:
+        session = self._session
+        target = (self.ssh_user, self.ssh_host, self.ssh_port)
         if not str(self.models_dir or "").strip():
             self.notify("set models dir in settings first", severity="error")
             return
@@ -390,7 +400,11 @@ class DownloadMixin:
                 if index == 0:
                     first_dest = dest
                 size = int(f.get("size") or 0)
-                plan = await self._prepare_destination(dest, size)
+                plan = await self._prepare_destination(
+                    dest, size, session=session, target=target)
+                if session != self._session:
+                    self._set_status("stale session — download aborted")
+                    return
                 if "dl" in self._download_cancelled:
                     self._set_status("download cancelled")
                     return
@@ -404,8 +418,12 @@ class DownloadMixin:
                 label = fname if len(shards) == 1 else f"{fname} ({index + 1}/{len(shards)})"
                 ok = await self._run_download(
                     "dl", url, dest, size, "#dlbar", "#dlstatus", label,
-                    overall_total=total_size, overall_base=overall_base)
+                    overall_total=total_size, overall_base=overall_base,
+                    session=session, target=target)
                 if not ok:
+                    if session != self._session:
+                        self._set_status("stale session — download aborted")
+                        return
                     if "dl" in self._download_cancelled:
                         self._set_status("download cancelled (partial file kept for resume)")
                         self.query_one("#dlstatus", Static).update(
@@ -437,6 +455,8 @@ class DownloadMixin:
 
     @work(group="inst")
     async def inst_install(self) -> None:
+        session = self._session
+        target = (self.ssh_user, self.ssh_host, self.ssh_port)
         if not self.is_ini_engine():
             self.notify("install presets are llama.cpp only — edit the JSON config in the "
                         "Config tab", severity="warning")
@@ -468,7 +488,11 @@ class DownloadMixin:
             dest = self._download_dest(fname, prefer_templates=is_template)
             url = f"https://huggingface.co/{self._inst_repo}/resolve/main/{f['path']}"
             self._download_cancelled.discard("inst")
-            plan = await self._prepare_destination(dest, int(f["size"]))
+            plan = await self._prepare_destination(
+                dest, int(f["size"]), session=session, target=target)
+            if session != self._session:
+                self._set_status("stale session — install aborted")
+                return
             if "inst" in self._download_cancelled:
                 self._set_status("install download cancelled")
                 return
@@ -479,8 +503,12 @@ class DownloadMixin:
                 return
             self.query_one("#instbar", ProgressBar).update(progress=0)
             ok = await self._run_download("inst", url, dest, int(f["size"]),
-                                          "#instbar", "#inststatus", fname)
+                                          "#instbar", "#inststatus", fname,
+                                          session=session, target=target)
             if not ok:
+                if session != self._session:
+                    self._set_status("stale session — install aborted")
+                    return
                 self._set_status("install download incomplete")
                 self.query_one("#inststatus", Static).update(
                     "INCOMPLETE — see /tmp/llamatui-wget-*.log on the server")
@@ -536,7 +564,9 @@ class DownloadMixin:
     async def _run_download(self, key: str, url: str, dest: str, size: int,
                             bar_id: str, status_id: str, label: str,
                             overall_total: int | None = None,
-                            overall_base: int = 0) -> bool:
+                            overall_base: int = 0,
+                            session: int | None = None,
+                            target: tuple[str, str, int] | None = None) -> bool:
         """wget -c on the remote box with progress polling. True when complete."""
         # A cancel landing while the destination was being prepared may have
         # cleared the reservation; never spawn wget after that.
@@ -551,7 +581,10 @@ class DownloadMixin:
         # processes appending to one -O file produce a corrupt oversized file.
         rc, running, _ = await self._ssh(
             "ps -eo pid=,comm=,args= | awk '$2 == \"wget\"' | "
-            f"grep -F -- {shlex.quote(dest)} | head -1")
+            f"grep -F -- {shlex.quote(dest)} | head -1",
+            session=session, target=target)
+        if rc == 130:
+            return False
         if running.strip():
             self._set_status(f"already downloading {Path(dest).name} — wait or cancel first")
             self.notify(f"{Path(dest).name} is already downloading", severity="warning")
@@ -561,7 +594,10 @@ class DownloadMixin:
             f"rm -f {shlex.quote(log)} {shlex.quote(pidfile)}; "
             f"nohup setsid wget -c --progress=dot:mega {shlex.quote(url)} "
             f"-O {quoted_dest} > {shlex.quote(log)} 2>&1 < /dev/null & "
-            f"echo $! > {shlex.quote(pidfile)}; cat {shlex.quote(pidfile)}")
+            f"echo $! > {shlex.quote(pidfile)}; cat {shlex.quote(pidfile)}",
+            session=session, target=target)
+        if rc == 130:
+            return False
         pid = out.strip().splitlines()[-1] if out.strip() else ""
         if not pid.isdigit():
             self._set_status(f"download failed to start: {short(err, 160)}")
@@ -584,7 +620,11 @@ class DownloadMixin:
                 f"S=$(stat -c %s {quoted_dest} 2>/dev/null || echo 0); "
                 f"P=$(cat {shlex.quote(pidfile)} 2>/dev/null || echo 0); "
                 f"if kill -0 \"$P\" 2>/dev/null; then echo \"RUN $S\"; "
-                f"else echo \"DONE $S\"; fi")
+                f"else echo \"DONE $S\"; fi",
+                session=session, target=target)
+            if rc == 130:
+                self._active_downloads.pop(key, None)
+                return False
             parts = out.strip().split()
             running = "RUN" in parts
             try:
@@ -614,13 +654,21 @@ class DownloadMixin:
             if not running:
                 break
         rc, out, _ = await self._ssh(
-            f"stat -c %s {quoted_dest} 2>/dev/null || echo 0")
+            f"stat -c %s {quoted_dest} 2>/dev/null || echo 0",
+            session=session, target=target)
+        if rc == 130:
+            self._active_downloads.pop(key, None)
+            return False
         try:
             final = int((out.strip() or "0").splitlines()[0] or 0)
         except ValueError:
             final = 0
         self._active_downloads.pop(key, None)
-        await self._ssh(f"rm -f {shlex.quote(pidfile)}", timeout=10)
+        rc, _out, _err = await self._ssh(
+            f"rm -f {shlex.quote(pidfile)}", timeout=10,
+            session=session, target=target)
+        if rc == 130:
+            return False
         if key in self._download_cancelled:
             return False
         if final < max(1, size) * 0.999:
