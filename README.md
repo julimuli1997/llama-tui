@@ -49,6 +49,20 @@ On Windows use `py -m venv .venv` and
 `.venv\Scripts\python -m pip install .`, then run `.venv\Scripts\llama-tui`
 or activate the venv first.
 
+## Update / reinstall
+
+```sh
+./update.sh
+```
+
+Re-running `./install.sh` also reinstalls, but from a checkout it never
+fetches new code — it reinstalls the working tree as-is. `update.sh` pulls
+first (fast-forward only, and only when the tree is clean; with local
+changes it reinstalls them instead of pulling over them), then reinstalls.
+Run standalone, it updates the installed copy in
+`~/.local/share/llama-tui`. Settings in `~/.config/llama-tui` are preserved
+either way.
+
 ## Uninstall
 
 macOS / Linux:
@@ -202,6 +216,7 @@ without hunting for a button. Press `?` for the key list.
 | `~/llama-tui/llama-tui` | launcher (no install) |
 | `pyproject.toml` | packaging + `llama-tui` console command |
 | `install.sh` | macOS/Linux installer |
+| `update.sh` | pull (ff-only) + reinstall, settings preserved |
 | `uninstall.sh` | macOS/Linux uninstaller |
 | `build_exe.ps1` | Windows `llama-tui.exe` build |
 | `uninstall.ps1` | Windows uninstaller |
