@@ -540,7 +540,9 @@ class AgentMixin:
                     continue
                 aid = str(agent.get("id") or agent.get("name") or "")
                 if aid:
-                    agent_options.append((aid, aid))
+                    name = str(agent.get("name") or "").strip()
+                    label = name or ("Build" if aid == "build" else aid)
+                    agent_options.append((label, aid))
             current = select_value(agent_select)
             agent_select.set_options(agent_options)
             if agent_options:

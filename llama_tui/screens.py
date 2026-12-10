@@ -356,7 +356,7 @@ class HelpScreen(ModalScreen[None]):
 [b]agent tab[/b]
   Connect       attach to the opencode harness (shared service, spawned
                 `opencode serve`, or the URL in settings)
-  New           start a session in the workspace dir (agent/model apply
+  New session   start a session in the workspace dir (agent/model apply
                 to new sessions only)
   permission    o = allow once · r = reject · always via button
 
