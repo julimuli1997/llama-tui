@@ -1557,6 +1557,41 @@ def test_download_single_flight():
     print("download single flight: OK")
 
 
+def test_install_repo_check():
+    """Install compatibility is checked against the install repo, not the HF repo."""
+    from llama_tui.downloads import DownloadMixin
+
+    class Fake:
+        def __init__(self):
+            self._active_downloads = {}
+            self._hf_repo = "org/hf-picked"
+            self._inst_repo = "org/inst-picked"
+            self.ssh_ok = True
+            self.checked = []
+
+        def is_ini_engine(self):
+            return True
+
+        def _visible_inst_files(self):
+            return [{"path": "model.gguf", "size": 1}]
+
+        def query_one(self, *args, **kwargs):
+            class Cursor:
+                cursor_row = 0
+
+            return Cursor()
+
+        async def _confirm_task_compatible(self, repo_id):
+            self.checked.append(repo_id)
+            return False
+
+    fake = Fake()
+    asyncio.run(DownloadMixin.inst_install.__wrapped__(fake))
+    assert fake.checked == ["org/inst-picked"], fake.checked
+    assert "org/hf-picked" not in fake.checked, fake.checked
+    print("install repo check: OK")
+
+
 def test_config_permissions():
     """Settings must be written 0600 and loose modes tightened on load."""
     from unittest.mock import patch
@@ -1585,6 +1620,7 @@ if __name__ == "__main__":
     test_strata_config_fallback()
     test_config_corruption()
     test_download_single_flight()
+    test_install_repo_check()
     test_config_permissions()
     test_startup_detection()
     test_model_state_failure()

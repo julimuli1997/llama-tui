@@ -453,7 +453,7 @@ class DownloadMixin:
             if not self.ssh_ok:
                 self.notify("ssh not verified — press Test SSH", severity="error")
                 return
-            if not await self._confirm_task_compatible(self._hf_repo):
+            if not await self._confirm_task_compatible(self._inst_repo):
                 return
             f = files[row]
             fname = Path(str(f["path"])).name
