@@ -60,7 +60,7 @@ from .constants import (
 )
 from .downloads import DownloadMixin
 from .engines import AUTO_ENGINE, ENGINE_IDS, ENGINE_LABELS, ENGINES, stop_command
-from .helpers import normalize_url, select_value, short
+from .helpers import auth_headers, normalize_url, select_value, short
 from .ini import IniDoc
 from .opencode import OPENCODE_DEFAULT_PROVIDER
 from .screens import ConfirmScreen, HelpScreen, PromptScreen
@@ -700,7 +700,7 @@ class _Core:
 
     def _auth_headers(self) -> dict[str, str]:
         token = (self.cfg.get("backend_token") or "").strip()
-        return {"Authorization": f"Bearer {token}"} if token else {}
+        return auth_headers(self.backend_url, token)
 
     # ---------------- layout ----------------
 
