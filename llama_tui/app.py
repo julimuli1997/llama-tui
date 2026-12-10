@@ -397,7 +397,10 @@ class _Core:
         self.ssh_host = self.cfg["ssh_host"]
         self.ssh_port = int(self.cfg.get("ssh_port", 22))
         self.ini_path = self.cfg["ini_path"]
-        self.models_dir = self.cfg["models_dir"] or str(Path(self.ini_path).parent)
+        # An empty ini_path must never resolve to ".": the models dir stays
+        # empty until the profile (or engine slot) sets a real path.
+        self.models_dir = self.cfg["models_dir"] or (
+            str(Path(self.ini_path).parent) if str(self.ini_path) else "")
         self.log_path = self.cfg["log_path"]
         self.router_cmd = self.cfg["router_cmd"]
         self.opencode_config = self.cfg.get("opencode_config", "")
@@ -498,7 +501,8 @@ class _Core:
         self.ssh_host = self.cfg["ssh_host"]
         self.ssh_port = int(self.cfg.get("ssh_port", 22))
         self.ini_path = self.cfg["ini_path"]
-        self.models_dir = self.cfg["models_dir"] or str(Path(self.ini_path).parent)
+        self.models_dir = self.cfg["models_dir"] or (
+            str(Path(self.ini_path).parent) if str(self.ini_path) else "")
         self.log_path = self.cfg["log_path"]
         self.router_cmd = self.cfg["router_cmd"]
         self.opencode_config = self.cfg.get("opencode_config", "")
@@ -1058,9 +1062,14 @@ class _Core:
                 "-o", f"ControlPath=/tmp/llamatui-cm-{digest}",
                 "-o", "ControlPersist=300",
             ]
+        host = str(self.ssh_host or "").strip()
+        user = str(self.ssh_user or "").strip()
+        # An empty ssh_user must not produce "@host": that can never
+        # authenticate. Bare host means "use the local ssh config".
+        destination = f"{user}@{host}" if user else host
         args += [
             "-p", str(self.ssh_port),
-            f"{self.ssh_user}@{self.ssh_host}", cmd,
+            destination, cmd,
         ]
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -1304,6 +1313,13 @@ class _Core:
 
     async def _restart_router(self, confirm: bool) -> None:
         router_cmd = str(getattr(self, "router_cmd", "") or "")
+        # Neutral defaults ship an empty router_cmd. Refuse before touching the
+        # backend: an empty remote command would "succeed" while starting nothing.
+        if not router_cmd.strip():
+            message = "no router command configured — set it in settings"
+            self._set_status(message)
+            self.notify(message, severity="error")
+            return
         # Snapshot engine state: concurrent test_ssh / _fetch_models workers can
         # flip engine_id while the confirm dialog is open.
         engine_id = self.engine_id

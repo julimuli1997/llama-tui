@@ -656,6 +656,192 @@ def test_merged_config_active_profile():
     print("merged config active profile: OK")
 
 
+def test_neutral_defaults():
+    """Shipped defaults must not point at the author's machine."""
+    from llama_tui.constants import DEFAULTS
+
+    assert DEFAULTS["backend_url"] == "http://localhost:8080"
+    assert DEFAULTS["ssh_host"] == "localhost"
+    assert DEFAULTS["ssh_user"] == ""
+    for field in ("ini_path", "models_dir", "log_path", "router_cmd"):
+        assert DEFAULTS[field] == "", (field, DEFAULTS[field])
+    blob = json.dumps(DEFAULTS)
+    assert "ts.net" not in blob and "/home/" not in blob, blob
+    print("neutral defaults: OK")
+
+
+def test_neutral_runtime_paths():
+    """Neutral defaults must not build an invalid ssh target or a "." path."""
+    from llama_tui.app import LlamaTUI
+    from llama_tui.constants import DEFAULTS
+
+    # Empty ssh_user: destination is the bare host, never "@host".
+    class Proc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b""
+
+    captured = {}
+
+    async def fake_exec(*args, **kwargs):
+        captured["args"] = args
+        return Proc()
+
+    class SSHFake:
+        ssh_user = ""
+        ssh_host = "localhost"
+        ssh_port = 22
+
+    class UserSSHFake(SSHFake):
+        ssh_user = "someone"
+
+    async def run_ssh(fake):
+        captured.clear()
+        with patch("llama_tui.app.asyncio.create_subprocess_exec", fake_exec):
+            return await LlamaTUI._ssh(fake, "true")
+
+    asyncio.run(run_ssh(SSHFake()))
+    assert captured["args"][-2] == "localhost", captured["args"]
+    asyncio.run(run_ssh(UserSSHFake()))
+    assert captured["args"][-2] == "someone@localhost", captured["args"]
+
+    # Empty router_cmd: refuse before any ssh call or confirm dialog.
+    class RestartFake:
+        router_cmd = ""
+        engine_id = "llama"
+        _ollama_version_hint = False
+        backend_up = False
+
+        def __init__(self):
+            self.statuses = []
+            self.notes = []
+            self.ssh_calls = []
+
+        def _set_status(self, text):
+            self.statuses.append(text)
+
+        def notify(self, text, severity=None):
+            self.notes.append((text, severity))
+
+        def _update_chips(self):
+            pass
+
+        async def _ssh(self, cmd, timeout=60):
+            self.ssh_calls.append(cmd)
+            return 0, "", ""
+
+        async def push_screen_wait(self, *args, **kwargs):
+            raise AssertionError("must not ask to restart without a command")
+
+    restart = RestartFake()
+    restart._restart_router = types.MethodType(LlamaTUI._restart_router, restart)
+    asyncio.run(restart._restart_router(confirm=True))
+    assert restart.ssh_calls == [], restart.ssh_calls
+    assert restart.notes and restart.notes[0][1] == "error", restart.notes
+    assert "no router command" in restart.notes[0][0], restart.notes
+    assert any("no router command" in text for text in restart.statuses), \
+        restart.statuses
+
+    # Empty profile paths: models_dir stays empty, never ".".
+    class CfgFake:
+        def __init__(self, **cfg):
+            self.cfg = dict(DEFAULTS, **cfg)
+
+    for overrides in ({"ini_path": "", "models_dir": ""},
+                      {"ini_path": "", "models_dir": "", "engine": "llama"}):
+        fake = CfgFake(**overrides)
+        fake._apply_engine_config = types.MethodType(
+            LlamaTUI._apply_engine_config, fake)
+        LlamaTUI._sync_from_cfg(fake)
+        assert fake.models_dir == "", (overrides, fake.models_dir)
+        assert fake.models_dir != ".", (overrides, fake.models_dir)
+
+    parented = CfgFake(ini_path="/home/u/models/models.ini", models_dir="")
+    parented._apply_engine_config = types.MethodType(
+        LlamaTUI._apply_engine_config, parented)
+    LlamaTUI._sync_from_cfg(parented)
+    assert parented.models_dir == "/home/u/models", parented.models_dir
+
+    explicit = CfgFake(ini_path="/home/u/models/models.ini",
+                       models_dir="/srv/models")
+    explicit._apply_engine_config = types.MethodType(
+        LlamaTUI._apply_engine_config, explicit)
+    LlamaTUI._sync_from_cfg(explicit)
+    assert explicit.models_dir == "/srv/models", explicit.models_dir
+    print("neutral runtime paths: OK")
+
+
+def test_empty_models_dir_guards():
+    """Empty models dir must short-circuit before any ssh/find command."""
+    from llama_tui.config_editor import ConfigEditorMixin
+    from llama_tui.downloads import DownloadMixin
+
+    class Fake:
+        models_dir = ""
+
+        def __init__(self):
+            self.notes = []
+            self.ssh_calls = []
+            self.updates = []
+            self._features_text = ""
+
+        def is_ini_engine(self):
+            return True
+
+        def notify(self, text, severity=None):
+            self.notes.append((text, severity))
+
+        def _set_status(self, text):
+            pass
+
+        async def _ssh(self, script, timeout=30):
+            self.ssh_calls.append(script)
+            return 0, "4096\n", ""
+
+    async def guarded(method, fake):
+        await method(fake)
+        assert fake.ssh_calls == [], fake.ssh_calls
+        assert fake.notes and fake.notes[0][1] == "error", fake.notes
+        assert "set models dir in settings first" in fake.notes[0][0], fake.notes
+
+    for method in (DownloadMixin.start_download.__wrapped__,
+                   DownloadMixin.inst_install.__wrapped__,
+                   DownloadMixin.scan_local_models.__wrapped__,
+                   ConfigEditorMixin.browse_model.__wrapped__):
+        asyncio.run(guarded(method, Fake()))
+
+    # inst_features still checks file sizes but skips the sibling find clause
+    class Ini:
+        def section_values(self, section):
+            return {"model": "/models/x-Q4.gguf"}
+
+    class Widget:
+        def __init__(self, fake):
+            self.fake = fake
+
+        def update(self, text):
+            self.fake.updates.append(text)
+
+    class FeaturesFake(Fake):
+        ini = Ini()
+
+        def inst_current_model(self):
+            return "m"
+
+        def query_one(self, *args, **kwargs):
+            return Widget(self)
+
+    feats = FeaturesFake()
+    asyncio.run(DownloadMixin.inst_features.__wrapped__(feats))
+    assert feats.ssh_calls, "features must still stat model files"
+    script = feats.ssh_calls[0]
+    assert "find ''" not in script, script
+    assert "---SIBLINGS---" not in script, script
+    assert "4.0 KB" in feats._features_text, feats._features_text
+    print("empty models dir guards: OK")
+
+
 def test_engine_configs():
     """Per-engine config slots: migration, round-trips, Ollama isolation."""
     from llama_tui.config import (
@@ -1694,6 +1880,9 @@ if __name__ == "__main__":
     test_current_config_text_missing_widget()
     test_server_profiles()
     test_merged_config_active_profile()
+    test_neutral_defaults()
+    test_neutral_runtime_paths()
+    test_empty_models_dir_guards()
     test_engine_configs()
     test_profile_engine_configs_authoritative()
     test_config_text_strings_only()
