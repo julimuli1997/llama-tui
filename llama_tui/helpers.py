@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import re
 from pathlib import Path
+from urllib.parse import urlsplit
 
 from textual.widgets import Select
 
@@ -85,8 +86,23 @@ def looks_non_chat(path: str) -> bool:
 def normalize_url(url: str) -> str:
     url = (url or "").strip().rstrip("/")
     if url and "://" not in url:
-        url = "http://" + url
+        url = "https://" + url
     return url
+
+
+LOOPBACK_HOSTS = {"localhost", "127.0.0.1", "::1", "[::1]"}
+
+
+def auth_headers(url: str, token: str) -> dict[str, str]:
+    """Bearer header, but never over cleartext http to a non-loopback host."""
+    token = (token or "").strip()
+    if not token:
+        return {}
+    parts = urlsplit(normalize_url(url))
+    host = (parts.hostname or "").lower()
+    if parts.scheme.lower() == "http" and host not in LOOPBACK_HOSTS:
+        return {}
+    return {"Authorization": f"Bearer {token}"}
 
 
 def select_value(sel: Select) -> str:

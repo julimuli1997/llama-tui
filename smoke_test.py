@@ -2075,6 +2075,29 @@ def test_config_permissions():
     print("config permissions: OK")
 
 
+def test_auth_headers():
+    """Bearer token only over https or loopback; scheme-less URLs become https."""
+    from llama_tui import auth_headers, normalize_url
+
+    assert normalize_url("box.example:8081") == "https://box.example:8081"
+    assert normalize_url("http://box.example:8081") == "http://box.example:8081"
+    assert normalize_url("") == ""
+
+    assert auth_headers("https://box.example:8081", "tok") == {
+        "Authorization": "Bearer tok"}
+    assert auth_headers("http://box.example:8081", "tok") == {}
+    assert auth_headers("http://localhost:8081", "tok") == {
+        "Authorization": "Bearer tok"}
+    assert auth_headers("http://127.0.0.1:8081", "tok") == {
+        "Authorization": "Bearer tok"}
+    assert auth_headers("http://[::1]:8081", "tok") == {
+        "Authorization": "Bearer tok"}
+    assert auth_headers("box.example:8081", "tok") == {
+        "Authorization": "Bearer tok"}
+    assert auth_headers("https://box.example:8081", "") == {}
+    print("auth headers: OK")
+
+
 if __name__ == "__main__":
     test_parser()
     test_opencode_sync()
@@ -2085,6 +2108,7 @@ if __name__ == "__main__":
     test_install_repo_check()
     test_find_injection()
     test_config_permissions()
+    test_auth_headers()
     test_startup_detection()
     test_model_state_failure()
     test_backend_session_recheck()
