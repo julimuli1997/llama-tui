@@ -17,6 +17,7 @@ from .engines import (
     load_requests,
     model_state,
     parse_models,
+    parse_ollama_models,
     process_grep_command,
     resolve_engine,
     stop_command,
@@ -53,6 +54,6 @@ __all__ = [
     "load_config", "save_config", "merged_config",
     "AUTO_ENGINE", "ENGINE_IDS", "ENGINE_LABELS", "ENGINES", "Engine",
     "engine_from_processes", "load_requests", "model_state", "parse_models",
-    "process_grep_command", "resolve_engine", "stop_command", "unload_requests",
-    "strata_config_models",
+    "parse_ollama_models", "process_grep_command", "resolve_engine",
+    "stop_command", "unload_requests", "strata_config_models",
 ]

@@ -57,16 +57,30 @@ class ConfigEditorMixin:
         return ENGINES.get(self.engine_id, ENGINES["llama"]).config_label
 
     def _apply_engine_ui(self) -> None:
-        """Show the raw JSON editor for Strata/Basalt, the INI editor for llama.cpp."""
+        """Show the raw JSON editor for Strata/Basalt, the INI editor for llama.cpp.
+
+        Ollama keeps no editable config here: its models are managed by the
+        Ollama server, so only an explanatory hint is shown.
+        """
         is_ini = self.is_ini_engine()
+        is_ollama = self.engine_id == "ollama"
+        is_json = not is_ini and not is_ollama
         try:
-            self.query_one("#configwrap").set_class(not is_ini, "json-engine")
+            wrap = self.query_one("#configwrap")
+            wrap.set_class(is_json, "json-engine")
+            wrap.set_class(is_ollama, "server-managed")
         except Exception:
             return
         try:
             hint = self.query_one("#rawhint", Static)
             if is_ini:
                 hint.update("")
+            elif is_ollama:
+                hint.update(
+                    f"[b]{self.engine_label()}[/b] — models are managed by the "
+                    "Ollama server\n"
+                    "No config file is edited here. Pull or remove models with "
+                    "the ollama CLI; /api/tags is the source of truth")
             else:
                 hint.update(
                     f"[b]{self.engine_label()}[/b] — {self.ini_path}\n"
@@ -78,6 +92,14 @@ class ConfigEditorMixin:
             self.query_one("#tab-install").disabled = not is_ini
         except Exception:
             pass
+        buttons = []
+        for button_id in ("#inisave", "#inisaverestart"):
+            try:
+                buttons.append(self.query_one(button_id, Button))
+            except Exception:
+                return
+        for button in buttons:
+            button.display = not is_ollama
 
     def on_text_area_changed(self, event: TextArea.Changed) -> None:
         if event.text_area.id != "rawconfig":
@@ -430,6 +452,11 @@ class ConfigEditorMixin:
             return ""
 
     async def _save_ini_now(self, confirm: bool = True) -> bool:
+        if self.engine_id == "ollama":
+            message = "Ollama models are server-managed; nothing to save here"
+            self._set_status(message)
+            self.notify(message, severity="warning")
+            return False
         is_ini = self.is_ini_engine()
         new_text = self._current_config_text()
         if not is_ini:

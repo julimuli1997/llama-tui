@@ -29,6 +29,7 @@ from .engines import (
     load_requests,
     model_state,
     parse_models,
+    parse_ollama_models,
     process_grep_command,
     resolve_engine,
     unload_requests,
@@ -101,6 +102,24 @@ class BackendMixin:
         health: object = {}
         headers: dict[str, str] = {}
         payload: object = {}
+        tags_payload: object = None
+        ps_payload: object = None
+        ollama_native = False
+        ollama_version_hint = False
+        self._ollama_version_hint = False
+
+        processes = ""
+        if self.configured_engine == AUTO_ENGINE:
+            # Probe before test_ssh() runs at startup, so do not gate on ssh_ok.
+            try:
+                rc, out, _err = await self._ssh(process_grep_command(), timeout=10)
+                if rc == 0:
+                    processes = out
+            except Exception:
+                processes = ""
+        if session != getattr(self, "_session", 0):
+            return False
+
         try:
             async with httpx.AsyncClient(timeout=self._client_timeout(10),
                                          headers=self._auth_headers()) as client:
@@ -115,13 +134,65 @@ class BackendMixin:
                             health = health_resp.text
                 except Exception:
                     health = {}
-                resp = await client.get(f"{url}/v1/models")
-                if resp.status_code in (404, 405):
-                    resp = await client.get(f"{url}/models")
-                headers.update({str(k).lower(): str(v)
-                                for k, v in resp.headers.items()})
-                resp.raise_for_status()
-                payload = resp.json()
+                engine_id = resolve_engine(
+                    self.configured_engine, health, headers, processes)
+                if (engine_id == "llama"
+                        and self.configured_engine == AUTO_ENGINE):
+                    # Ollama has no /health. Its version probe is a detection
+                    # hint when the SSH process probe found nothing.
+                    try:
+                        version_resp = await client.get(f"{url}/api/version")
+                        if version_resp.status_code < 400:
+                            try:
+                                version = version_resp.json()
+                            except Exception:
+                                version = None
+                            if isinstance(version, dict) and "version" in version:
+                                headers["x-engine-hint"] = "ollama"
+                                ollama_version_hint = True
+                                engine_id = "ollama"
+                    except Exception:
+                        pass
+                if engine_id == "ollama":
+                    # Prefer the native model list; /v1/models stays a fallback.
+                    try:
+                        tags_resp = await client.get(f"{url}/api/tags")
+                        headers.update({str(k).lower(): str(v)
+                                        for k, v in tags_resp.headers.items()})
+                        tags_resp.raise_for_status()
+                        tags_payload = tags_resp.json()
+                        if not (isinstance(tags_payload, dict)
+                                and isinstance(tags_payload.get("models"), list)):
+                            raise ValueError("unexpected /api/tags payload")
+                        ollama_native = True
+                        try:
+                            ps_resp = await client.get(f"{url}/api/ps")
+                            if ps_resp.status_code < 400:
+                                ps_payload = ps_resp.json()
+                                if not (isinstance(ps_payload, dict)
+                                        and isinstance(ps_payload.get("models"), list)):
+                                    ps_payload = None
+                        except Exception:
+                            ps_payload = None
+                    except Exception:
+                        ollama_native = False
+                        tags_payload = None
+                if (engine_id == "ollama" and not ollama_native
+                        and self.configured_engine == AUTO_ENGINE):
+                    # Auto-detected Ollama that does not answer /api/tags is a
+                    # llama.cpp lookalike (e.g. a stale process line).
+                    engine_id = "llama"
+                # Keep the version probe result: the restart guard needs it even
+                # when the engine id was rewritten to llama above.
+                self._ollama_version_hint = ollama_version_hint
+                if not ollama_native:
+                    resp = await client.get(f"{url}/v1/models")
+                    if resp.status_code in (404, 405):
+                        resp = await client.get(f"{url}/models")
+                    headers.update({str(k).lower(): str(v)
+                                    for k, v in resp.headers.items()})
+                    resp.raise_for_status()
+                    payload = resp.json()
         except Exception as exc:
             if session != getattr(self, "_session", 0):
                 return False
@@ -132,21 +203,14 @@ class BackendMixin:
             self._set_status(f"backend down: {short(str(exc), 160)}")
             return False
 
-        processes = ""
-        if self.configured_engine == AUTO_ENGINE:
-            # Probe before test_ssh() runs at startup, so do not gate on ssh_ok.
-            try:
-                rc, out, _err = await self._ssh(process_grep_command(), timeout=10)
-                if rc == 0:
-                    processes = out
-            except Exception:
-                processes = ""
         if session != getattr(self, "_session", 0):
             return False
-        engine_id = resolve_engine(self.configured_engine, health, headers, processes)
         self.engine_id = engine_id
         self.backend_up = True
-        self._models = parse_models(engine_id, payload)
+        if engine_id == "ollama" and ollama_native:
+            self._models = parse_ollama_models(tags_payload, ps_payload)
+        else:
+            self._models = parse_models(engine_id, payload)
         if not self._models and engine_id == "strata":
             self._models = await self._strata_config_models(health)
         self._last_models_refresh = time.time()
@@ -244,7 +308,7 @@ class BackendMixin:
         lines = [
             f"[b]{escape(str(model.get('id', '?')))}[/b]",
             f"[dim]engine[/dim]     {escape(self.engine_label())}",
-            f"[dim]state[/dim]      {state}",
+            f"[dim]state[/dim]      {escape(str(state))}",
             f"[dim]context[/dim]    {human_ctx(model.get('context_length'))} tokens",
             f"[dim]source[/dim]     {escape(str(model.get('source', '-')))}",
             f"[dim]modalities[/dim] {escape(', '.join(arch.get('input_modalities') or ['text']))}",
@@ -496,6 +560,7 @@ class BackendMixin:
             and detected != self.engine_id)
         if engine_changed:
             self.engine_id = detected
+            self.fetch_models()
             self._update_model_table()
             self._update_model_selects()
             self._update_chips()

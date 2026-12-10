@@ -268,6 +268,10 @@ class _Core:
     #configwrap.json-engine #rawconfigwrap { display: block; }
     #configwrap.json-engine #configscroll,
     #configwrap.json-engine .ini-only { display: none; }
+    #configwrap.server-managed #rawconfigwrap { display: block; }
+    #configwrap.server-managed #rawconfig,
+    #configwrap.server-managed #configscroll,
+    #configwrap.server-managed .ini-only { display: none; }
     #rawhint { height: auto; color: $oc-muted; margin: 0 0 1 0; }
     #keys { height: auto; }
     .kvrow { height: auto; }
@@ -1259,6 +1263,23 @@ class _Core:
         await self._restart_router(confirm=True)
 
     async def _restart_router(self, confirm: bool) -> None:
+        router_cmd = str(getattr(self, "router_cmd", "") or "")
+        ollama_hint = bool(getattr(self, "_ollama_version_hint", False))
+        if ((self.engine_id == "ollama" or ollama_hint)
+                and "ollama" not in router_cmd.lower()):
+            if self.engine_id != "ollama" and ollama_hint:
+                self._set_status(
+                    "Ollama version detected but model API is unavailable; "
+                    "restart refused")
+                self.notify(
+                    "Ollama version was detected but the model API (/api/tags) "
+                    "is unavailable, so restart is refused",
+                    severity="error")
+            else:
+                self._set_status("router_cmd is not an ollama serve command")
+                self.notify("set router_cmd to an ollama serve command first",
+                            severity="error")
+            return
         engine = ENGINES.get(self.engine_id, ENGINES["llama"])
         if confirm:
             ok = await self.push_screen_wait(ConfirmScreen(

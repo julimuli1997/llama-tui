@@ -346,7 +346,8 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
                 with Horizontal(classes="settings-row"):
                     yield Select(
                         [("auto (detect)", "auto"), ("llama.cpp", "llama"),
-                         ("Strata", "strata"), ("Basalt", "basalt")],
+                         ("Strata", "strata"), ("Basalt", "basalt"),
+                         ("Ollama", "ollama")],
                         value=cfg.get("engine", "auto"),
                         allow_blank=False, id="set-engine")
                 yield Label("ssh", classes="settings-label")

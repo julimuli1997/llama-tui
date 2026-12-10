@@ -1,4 +1,4 @@
-"""Inference engine adapters: llama.cpp router, Strata, and Basalt.
+"""Inference engine adapters: llama.cpp router, Strata, Basalt, and Ollama.
 
 Pure definitions and helpers only. No Textual imports, no I/O.
 """
@@ -10,13 +10,14 @@ import shlex
 from dataclasses import dataclass
 from typing import Any
 
-ENGINE_IDS = ("llama", "strata", "basalt")
+ENGINE_IDS = ("llama", "strata", "basalt", "ollama")
 AUTO_ENGINE = "auto"
 
 ENGINE_LABELS = {
     "llama": "llama.cpp",
     "strata": "Strata",
     "basalt": "Basalt",
+    "ollama": "Ollama",
 }
 
 
@@ -32,6 +33,8 @@ class Engine:
     unload_candidates: tuple[tuple[str, str], ...]
     health_path: str
     models_path: str
+    load_extra: tuple[tuple[str, Any], ...] = ()
+    unload_extra: tuple[tuple[str, Any], ...] = ()
 
 
 ENGINES: dict[str, Engine] = {
@@ -101,23 +104,66 @@ ENGINES: dict[str, Engine] = {
         health_path="/health",
         models_path="/v1/models",
     ),
+    "ollama": Engine(
+        id="ollama",
+        label="Ollama",
+        stop_pattern=(
+            r"(^|/)([o]llama)[[:space:]]+[s]erve([[:space:]]|$)"),
+        uses_ini=False,
+        config_label="server-managed models",
+        sse_path="",
+        load_candidates=(("/api/generate", "model"),),
+        unload_candidates=(("/api/generate", "model"),),
+        health_path="/api/version",
+        models_path="/v1/models",
+        load_extra=(("keep_alive", -1),),
+        unload_extra=(("keep_alive", 0),),
+    ),
 }
 
 
 def engine_from_processes(text: str) -> str:
     """Return the engine mentioned in process text, or "" when none matches.
 
-    Basalt wins over Strata, Strata over llama.cpp: python-based wrappers may
-    mention several names on one command line.
+    Basalt wins over Strata, Strata over Ollama, Ollama over llama.cpp: python
+    wrappers may mention several names on one command line, and ``ollama``
+    contains the substring ``llama``.
     """
     lowered = str(text or "").lower()
     if "basalt" in lowered:
         return "basalt"
     if "strata" in lowered:
         return "strata"
+    if "ollama" in lowered:
+        return "ollama"
     if "llama" in lowered:
         return "llama"
     return ""
+
+
+IDENTITY_HEALTH_KEYS = ("engine", "engine_name", "service")
+IDENTITY_HEADER_KEYS = ("x-engine", "x-engine-hint", "server", "x-powered-by")
+
+
+def _metadata_engine(health: Any, headers: Any) -> str:
+    """Engine named by health JSON or HTTP headers, or "" when none matches.
+
+    Checked before process text so a server that answers with its own identity
+    wins over an unrelated startup command line. Only identity fields count:
+    unrelated values such as a model name or a content-disposition filename
+    must not decide the engine.
+    """
+    values: list[str] = []
+    if isinstance(health, dict):
+        for key in IDENTITY_HEALTH_KEYS:
+            value = health.get(key)
+            if value not in (None, ""):
+                values.append(str(value))
+    if isinstance(headers, dict):
+        for key, value in headers.items():
+            if str(key).lower() in IDENTITY_HEADER_KEYS and value not in (None, ""):
+                values.append(str(value))
+    return engine_from_processes("\n".join(values))
 
 
 def resolve_engine(configured: Any, health: Any, headers: Any,
@@ -125,17 +171,14 @@ def resolve_engine(configured: Any, health: Any, headers: Any,
     """Pick an engine id. Explicit valid configuration always wins.
 
     Auto-detects from health payload, HTTP headers, and process text, checking
-    Basalt before Strata before llama.cpp. Falls back to llama.
+    Basalt before Strata before Ollama before llama.cpp. Health and header
+    metadata win over process text. Falls back to llama.
     """
     choice = str(configured or "").strip().lower()
     if choice in ENGINE_IDS:
         return choice
-    try:
-        text = json.dumps(health, default=str)
-    except Exception:
-        text = str(health)
-    text += "\n" + str(headers or "") + "\n" + str(processes or "")
-    return engine_from_processes(text) or "llama"
+    return (_metadata_engine(health, headers)
+            or engine_from_processes(processes) or "llama")
 
 
 def _first(*values: Any) -> Any:
@@ -228,6 +271,74 @@ def parse_models(engine_id: str, payload: Any) -> list[dict]:
     return models
 
 
+def parse_ollama_models(tags_payload: Any,
+                        ps_payload: Any = None) -> list[dict]:
+    """Normalize Ollama ``/api/tags`` and optional ``/api/ps`` payloads.
+
+    ``/api/tags`` lists every pulled model; ``/api/ps`` lists the ones resident
+    in memory. Merge them into the same shape ``parse_models`` returns, with
+    ``loaded``/``unloaded`` state and the resident context length when known.
+    A ``None`` ``ps_payload`` means the probe failed, so residency is ``?``.
+    """
+    def raw_models(payload: Any) -> list:
+        if isinstance(payload, dict):
+            models = payload.get("models")
+        elif isinstance(payload, list):
+            models = payload
+        else:
+            models = None
+        return models if isinstance(models, list) else []
+
+    running: dict[str, dict] = {}
+    for entry in raw_models(ps_payload):
+        if not isinstance(entry, dict):
+            continue
+        mid = _first(entry.get("name"), entry.get("model"), entry.get("id"))
+        if mid is not None:
+            running[str(mid)] = entry
+
+    def row(model_id: str, entry: dict, live: dict) -> dict:
+        details = entry.get("details")
+        if not isinstance(details, dict):
+            details = {}
+        parts = [details.get("family"), details.get("parameter_size"),
+                 details.get("quantization_level")]
+        source = " · ".join(str(part) for part in parts if part) or "-"
+        raw_ctx = live.get("context_length") if isinstance(live, dict) else None
+        try:
+            context = int(raw_ctx) if raw_ctx is not None else 0
+        except (TypeError, ValueError):
+            context = 0
+        merged = dict(entry)
+        merged["id"] = model_id
+        if ps_payload is None:
+            # /api/ps failed: residency is unknown, not "unloaded".
+            merged["status"] = {"value": "?"}
+        else:
+            merged["status"] = {"value": "loaded" if live else "unloaded"}
+        merged["context_length"] = context
+        merged["source"] = source
+        return merged
+
+    rows: list[dict] = []
+    seen: set[str] = set()
+    for entry in raw_models(tags_payload):
+        if not isinstance(entry, dict):
+            continue
+        mid = _first(entry.get("name"), entry.get("model"), entry.get("id"))
+        model_id = str(mid) if mid is not None else ""
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        rows.append(row(model_id, entry, running.get(model_id, {})))
+    for model_id, entry in running.items():
+        if not model_id or model_id in seen:
+            continue
+        seen.add(model_id)
+        rows.append(row(model_id, entry, entry))
+    return parse_models("ollama", {"data": rows})
+
+
 def strata_config_models(config_text: Any, loaded: Any = False) -> list[dict]:
     """Normalized models from a Strata launch/run JSON.
 
@@ -279,7 +390,9 @@ def model_state(engine_id: str, model: dict) -> str:
 
 
 def _requests(candidates: tuple[tuple[str, str], ...],
-              model_id: str) -> list[tuple[str, dict[str, Any]]]:
+              model_id: str,
+              extra: tuple[tuple[str, Any], ...] = ()
+              ) -> list[tuple[str, dict[str, Any]]]:
     requests: list[tuple[str, dict[str, Any]]] = []
     seen: set[tuple[str, str]] = set()
     for path, body_key in candidates:
@@ -287,7 +400,10 @@ def _requests(candidates: tuple[tuple[str, str], ...],
         if marker in seen:
             continue
         seen.add(marker)
-        requests.append((path, {body_key: model_id}))
+        body: dict[str, Any] = {body_key: model_id}
+        for key, value in extra:
+            body[key] = value
+        requests.append((path, body))
     return requests
 
 
@@ -295,14 +411,14 @@ def load_requests(engine_id: str,
                   model_id: str) -> list[tuple[str, dict[str, Any]]]:
     """Ordered (path, json_body) POST candidates for loading a model."""
     engine = ENGINES.get(engine_id, ENGINES["llama"])
-    return _requests(engine.load_candidates, model_id)
+    return _requests(engine.load_candidates, model_id, engine.load_extra)
 
 
 def unload_requests(engine_id: str,
                     model_id: str) -> list[tuple[str, dict[str, Any]]]:
     """Ordered (path, json_body) POST candidates for unloading a model."""
     engine = ENGINES.get(engine_id, ENGINES["llama"])
-    return _requests(engine.unload_candidates, model_id)
+    return _requests(engine.unload_candidates, model_id, engine.unload_extra)
 
 
 def stop_command(engine_id: str) -> str:
@@ -328,6 +444,7 @@ def process_grep_command() -> str:
         r"(^|/)([l]lama(-server)?)([[:space:]]|$)"
         r"|(^|/)([s]trata(-[[:alnum:]]+)*)([[:space:]]|$)"
         r"|(^|/)([b]asalt(-[[:alnum:]]+)*)([[:space:]]|$)"
+        r"|(^|/)([o]llama)([[:space:]]|$)"
         r"|-m[[:space:]]+serve[.]server"
     )
     return f"pgrep -af {shlex.quote(pattern)} | head -5"

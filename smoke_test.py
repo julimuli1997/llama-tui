@@ -23,6 +23,7 @@ from llama_tui import (
     load_requests,
     model_state,
     parse_models,
+    parse_ollama_models,
     process_grep_command,
     resolve_engine,
     stop_command,
@@ -147,6 +148,26 @@ def test_engines():
     assert resolve_engine(AUTO_ENGINE, {}, {}, "bin/basalt serve; strata") == "basalt"
     assert resolve_engine(AUTO_ENGINE, {"status": "ok"}, {}, "llama serve") == "llama"
     assert engine_from_processes("nothing here") == ""
+    # Ollama contains "llama": detect it first, never as llama.cpp
+    assert engine_from_processes("ollama serve") == "ollama"
+    assert resolve_engine("ollama", {}, {}) == "ollama"
+    assert resolve_engine(AUTO_ENGINE, {}, {}, "ollama serve") == "ollama"
+    # health/header metadata wins over unrelated process text
+    assert resolve_engine(
+        AUTO_ENGINE, {"engine": "llama.cpp"}, {}, "ollama serve") == "llama"
+    assert resolve_engine(
+        AUTO_ENGINE, {}, {"x-engine-hint": "ollama"}, "llama-server") == "ollama"
+    assert resolve_engine(
+        AUTO_ENGINE, {}, {"server": "ollama/0.3.9"}, "") == "ollama"
+    assert resolve_engine(AUTO_ENGINE, {}, {}, "/usr/local/bin/ollama serve") == "ollama"
+    # non-identity metadata must never decide the engine
+    assert resolve_engine(
+        AUTO_ENGINE, {"status": "ok", "model": "ollama-llama"}, {},
+        "strata serve") == "strata"
+    assert resolve_engine(
+        AUTO_ENGINE, {},
+        {"content-disposition": "attachment; filename=ollama.gguf"},
+        "llama-server") == "llama"
     print("engine resolve: OK")
 
     # llama.cpp shape: status dict preserved and enriched
@@ -179,6 +200,53 @@ def test_engines():
     assert parse_models("llama", {"data": []}) == []
     print("engine parse: OK")
 
+    # Ollama native shapes: /api/tags for every pulled model, /api/ps for
+    # running ones with context length.
+    tags = {"models": [
+        {"name": "gemma4", "model": "gemma4", "modified_at": "2026-01-01",
+         "size": 1, "digest": "abc",
+         "details": {"format": "gguf", "family": "gemma4",
+                     "families": ["gemma4"], "parameter_size": "8.0B",
+                     "quantization_level": "Q4_K_M"}},
+        {"name": "llama3.2", "model": "llama3.2", "details": {}},
+    ]}
+    ps = {"models": [
+        {"name": "gemma4", "model": "gemma4", "expires_at": "never",
+         "size_vram": 1, "context_length": 4096,
+         "details": {"family": "gemma4", "parameter_size": "8.0B",
+                     "quantization_level": "Q4_K_M"}},
+    ]}
+    ollama = parse_ollama_models(tags, ps)
+    assert [m["id"] for m in ollama] == ["gemma4", "llama3.2"], ollama
+    assert model_state("ollama", ollama[0]) == "loaded", ollama[0]
+    assert ollama[0]["context_length"] == 4096, ollama[0]
+    assert model_state("ollama", ollama[1]) == "unloaded", ollama[1]
+    assert ollama[1]["context_length"] == 0, ollama[1]
+    assert "gemma4" in ollama[0]["source"], ollama[0]
+    assert "8.0B" in ollama[0]["source"], ollama[0]
+    assert "Q4_K_M" in ollama[0]["source"], ollama[0]
+    assert ollama[1]["source"] == "-", ollama[1]
+    # /api/ps-only models still appear; malformed payloads never crash
+    ps_only = parse_ollama_models({}, {"models": [
+        {"name": "mistral", "context_length": "8192"}]})
+    assert ps_only[0]["id"] == "mistral", ps_only
+    assert model_state("ollama", ps_only[0]) == "loaded", ps_only
+    assert ps_only[0]["context_length"] == 8192, ps_only
+    assert parse_ollama_models({"models": "nope"}) == []
+    assert parse_ollama_models("nope", 7) == []
+    assert parse_ollama_models([{"name": "x"}])[0]["id"] == "x"
+    # a failed /api/ps probe means unknown residency, not "unloaded"
+    unknown = parse_ollama_models({"models": [{"name": "gemma4"}]})
+    assert model_state("ollama", unknown[0]) == "?", unknown[0]
+    empty_ps = parse_ollama_models({"models": [{"name": "gemma4"}]},
+                                   {"models": []})
+    assert model_state("ollama", empty_ps[0]) == "unloaded", empty_ps[0]
+    # blank model ids never become blank rows
+    kept = parse_ollama_models({"models": [
+        {"name": ""}, {"model": ""}, {}, {"name": "keep"}]})
+    assert [m["id"] for m in kept] == ["keep"], kept
+    print("ollama parse: OK")
+
     # status strings such as "false" must not read as loaded
     falsy = parse_models("strata", {"models": [
         {"name": "f", "loaded": "false", "loading": "0", "failed": "no"}]})
@@ -200,6 +268,10 @@ def test_engines():
     assert any(body == {"name": "s"} for _path, body in load_requests("strata", "s"))
     assert load_requests("basalt", "b")[0] == ("/models/load", {"model": "b"})
     assert any(body == {"name": "b"} for _path, body in unload_requests("basalt", "b"))
+    assert load_requests("ollama", "m")[0] == (
+        "/api/generate", {"model": "m", "keep_alive": -1})
+    assert unload_requests("ollama", "m")[0] == (
+        "/api/generate", {"model": "m", "keep_alive": 0})
     print("engine requests: OK")
 
     # stop patterns match executable position, not arbitrary substrings
@@ -211,6 +283,7 @@ def test_engines():
                    "/home/u/bin/strata-inkling"],
         "basalt": ["bin/basalt serve", "/home/u/bin/basalt serve",
                    "bin/basalt-vision"],
+        "ollama": ["ollama serve", "/usr/local/bin/ollama serve"],
     }
 
     def py_pattern(pattern):
@@ -218,9 +291,9 @@ def test_engines():
         return pattern.replace("[[:alnum:]]", "[A-Za-z0-9]") \
                       .replace("[[:space:]]", r"\s")
     noise = ["tail -f /var/log/strata.log", "vim /etc/basalt/config.json",
-             "grep basalt"]
+             "grep basalt", "tail -f /var/log/ollama.log"]
     for engine_id, pattern in ((eid, ENGINES[eid].stop_pattern)
-                               for eid in ("llama", "strata", "basalt")):
+                               for eid in ("llama", "strata", "basalt", "ollama")):
         cmd = stop_command(engine_id)
         assert pattern in cmd, (engine_id, cmd)
         assert "pkill -9 -f" in cmd and "sleep 3" in cmd, cmd
@@ -230,10 +303,24 @@ def test_engines():
             assert re.search(py_pat, text), (engine_id, text, pattern)
         for text in noise:
             assert not re.search(py_pat, text), (engine_id, text, pattern)
+    assert ENGINES["ollama"].health_path == "/api/version"
+    assert ENGINES["ollama"].models_path == "/v1/models"
+    assert ENGINES["ollama"].sse_path == "" and not ENGINES["ollama"].uses_ini
+    # The Ollama pattern must never claim a llama.cpp server.
+    assert not re.search(py_pattern(ENGINES["ollama"].stop_pattern), "llama-server")
+    # Ollama stop targets the server only: pull/run/tray clients survive
+    ollama_stop = py_pattern(ENGINES["ollama"].stop_pattern)
+    assert re.search(ollama_stop, "ollama serve"), ollama_stop
+    assert re.search(ollama_stop, "/usr/local/bin/ollama serve"), ollama_stop
+    for text in ("ollama run mistral", "ollama pull x",
+                 "/usr/bin/ollama ps", "ollama"):
+        assert not re.search(ollama_stop, text), (text, ollama_stop)
     grep = process_grep_command()
     grep_pattern = grep.split("'")[1]
     py_grep = py_pattern(grep_pattern)
     assert "pgrep -af" in grep and "head -5" in grep, grep
+    # pgrep patterns obfuscate the engine token as [o]llama to avoid self-match
+    assert "[o]llama" in grep, grep
     for text in [line for lines in launches.values() for line in lines]:
         assert re.search(py_grep, text), (text, grep_pattern)
     for text in noise:
