@@ -1176,7 +1176,7 @@ def test_auto_sync_triggers():
     print("auto-sync triggers: OK")
 
 
-@patch("llama_tui.app.save_config", new=lambda cfg: None)
+@patch("llama_tui.app.save_config", new=lambda cfg: True)
 async def test_boot():
     # Keep auto-sync away from the developer's real OpenCode config.
     smoke_oc_dir = tempfile.mkdtemp(prefix="llama-tui-smoke-")
@@ -1411,6 +1411,43 @@ async def test_boot():
     shutil.rmtree(smoke_oc_dir, ignore_errors=True)
 
 
+def test_config_corruption():
+    """Corrupt settings are backed up; save failures return False, never raise."""
+    from unittest.mock import patch
+    from llama_tui import load_config, save_config
+
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = __import__("pathlib").Path(tmpdir) / "settings.json"
+        with patch("llama_tui.config.CONFIG_PATH", path):
+            path.write_text("{not json")
+            assert load_config() == {}
+            backups = sorted(path.parent.glob("settings.json.bak-*"))
+            assert len(backups) == 1, backups
+            assert backups[0].read_text() == "{not json"
+
+            assert save_config({"backend_token": "x"}) is True
+            assert json.loads(path.read_text()) == {"backend_token": "x"}
+
+            # Parent is a regular file, so mkdir/write fails with OSError.
+            blocker = path.parent / "blocker"
+            blocker.write_text("")
+            bad = blocker / "settings.json"
+            with patch("llama_tui.config.CONFIG_PATH", bad):
+                assert save_config({"backend_token": "y"}) is False
+
+    # Non-UTF-8 bytes must be treated as corruption and backed up.
+    with tempfile.TemporaryDirectory() as tmpdir:
+        path = __import__("pathlib").Path(tmpdir) / "settings.json"
+        raw = b"\xff\xfe{"
+        with patch("llama_tui.config.CONFIG_PATH", path):
+            path.write_bytes(raw)
+            assert load_config() == {}
+            backups = sorted(path.parent.glob("settings.json.bak-*"))
+            assert len(backups) == 1, backups
+            assert backups[0].read_bytes() == raw
+    print("config corruption: OK")
+
+
 def test_config_permissions():
     """Settings must be written 0600 and loose modes tightened on load."""
     from unittest.mock import patch
@@ -1436,6 +1473,7 @@ if __name__ == "__main__":
     test_opencode_sync()
     test_engines()
     test_strata_config_fallback()
+    test_config_corruption()
     test_config_permissions()
     test_startup_detection()
     test_model_state_failure()

@@ -560,7 +560,8 @@ class _Core:
         # keep whatever the profile already stored for them.
         save_engine_config(self.cfg, self.engine_id, live)
         sync_active_profile(self.cfg)
-        save_config(self.cfg)
+        if not save_config(self.cfg):
+            self.notify("settings could not be saved", severity="warning")
 
     # ---------------- server profiles ----------------
 
