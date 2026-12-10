@@ -369,14 +369,35 @@ class _Core:
     #test-btns { height: 3; }
 
     /* ---- agent ---------------------------------------------------------- */
-    #agentmeta { height: auto; min-height: 1; color: $oc-muted; margin-bottom: 1; }
+    #agent-sessionbar, #agent-config { height: 4; margin-bottom: 1; }
+    .agent-field { width: 1fr; min-width: 0; height: 4; margin-right: 1; }
+    .agent-field:last-child { margin-right: 0; }
+    .agent-field-label { height: 1; color: $oc-muted; text-style: bold; }
+    .agent-field > Input, .agent-field > Select { width: 1fr; min-width: 0; }
+    #agent-agent-field { width: 24; min-width: 18; }
+    #agent-session-actions { width: auto; height: 4; }
+    #agent-session-actions > Button { min-width: 8; margin: 1 0 0 1; }
+    #agent-session-actions > Button:first-child { margin-left: 0; }
+    #agent-transcript-head, #agent-prompt-head { height: 1; }
+    .agent-section-title {
+        width: auto; height: 1; margin-right: 2;
+        color: $foreground; text-style: bold;
+    }
+    #agentmeta { width: 1fr; height: 1; min-height: 1; color: $oc-muted; }
+    #agenthint { width: 1fr; height: 1; color: $oc-muted; content-align: right middle; }
     #agentlog {
         height: 1fr; min-height: 4;
-        background: $surface; border: none; padding: 0 1; margin-bottom: 1;
+        background: $surface; border-left: solid $oc-border-subtle;
+        padding: 0 1; margin-bottom: 1;
     }
-    #agentprompt { height: 4; background: $surface; border: none; margin-bottom: 1; }
+    #agentlog:focus { border-left: solid $primary; }
     #agent-btns { height: 3; }
-    #agent-btns > Button { min-width: 16; }
+    #agentprompt {
+        width: 1fr; min-width: 0; height: 3;
+        background: $surface; border: solid $oc-border-subtle;
+    }
+    #agentprompt:focus { border: solid $primary; }
+    #agent-btns > Button { width: 14; min-width: 14; height: 3; margin-left: 1; }
 
     /* ---- footer / status --------------------------------------------- */
     #statusbar {
@@ -433,7 +454,6 @@ class _Core:
     Screen.micro #status-summary { display: none; }
     Screen.micro .split { min-height: 3; }
     Screen.tiny #testprompt { height: 3; }
-    Screen.tiny #agentprompt { height: 2; }
     Screen.tiny .kvrow > Button.pick { display: none; }
     Screen.tiny .kvrow > Label { width: 11; }
 
@@ -444,6 +464,37 @@ class _Core:
     Screen.tiny Button { height: 1; border: none; min-height: 1; padding: 0 1; }
     Screen.tiny TextArea { border: none; }
     Screen.tiny .toolbar > Button { margin-top: 0; }
+
+    /* Agent fields keep their labels and reading order at tiny widths. */
+    Screen.tiny #agent-transcript-head, Screen.tiny #agentmeta { height: auto; }
+    Screen.tiny #agent-sessionbar { layout: vertical; height: 2; }
+    Screen.tiny #agent-session-field {
+        layout: horizontal; width: 1fr; height: 1; margin-right: 0;
+    }
+    Screen.tiny #agent-session-actions { width: 1fr; height: 1; }
+    Screen.tiny #agent-session-actions > Button {
+        width: 1fr; min-width: 5; height: 1; margin: 0 0 0 1;
+    }
+    Screen.tiny #agent-session-actions > Button:first-child { margin-left: 0; }
+    Screen.tiny #agent-session-actions > #agentnew { width: 16; min-width: 16; }
+    Screen.tiny #agent-config { layout: vertical; height: 3; }
+    Screen.tiny #agent-config > .agent-field {
+        layout: horizontal; width: 1fr; min-width: 0; height: 1; margin-right: 0;
+    }
+    Screen.tiny #tab-agent .agent-field-label { width: 10; height: 1; }
+    Screen.tiny #tab-agent .agent-field > Input,
+    Screen.tiny #tab-agent .agent-field > Select {
+        width: 1fr; min-width: 0; height: 1;
+    }
+    Screen.tiny #agenthint { display: none; }
+    Screen.tiny #agent-btns { height: 2; }
+    Screen.tiny #agentprompt { height: 2; border: none; }
+    Screen.tiny #agent-btns > Button { width: 10; min-width: 10; height: 2; }
+    Screen.tiny #tab-agent Input:focus,
+    Screen.tiny #tab-agent Select:focus,
+    Screen.tiny #tab-agent Button:focus,
+    Screen.tiny #agentprompt:focus { border: none; background: $panel; color: $foreground; }
+
     Screen.tiny #tab-status .toolbar { layout: horizontal; height: 1; margin-bottom: 0; }
     Screen.tiny #tab-status .toolbar > Button { width: auto; margin-left: 1; margin-top: 0; }
     /* status action row is always horizontal */
@@ -1026,27 +1077,40 @@ class _Core:
                         yield Static("", id="testmeta")
                         yield Static("", id="testresult", markup=False)
                 with TabPane("agent", id="tab-agent"):
-                    with Horizontal(classes="toolbar"):
-                        yield Select([], id="agentsession", prompt="session",
-                                     classes="grow")
-                        yield Button("New", id="agentnew")
-                        yield Button("Connect", id="agentconnect", variant="primary")
-                        yield Button("Interrupt", id="agentstop", variant="error")
-                    with Horizontal(classes="toolbar"):
-                        yield Input(value=self.opencode_dir or str(Path.cwd()),
-                                    placeholder="workspace dir", id="agentdir")
-                        yield Select([], id="agentagent", prompt="agent")
-                        yield Select([("(server default)", "")], id="agentmodel",
-                                     prompt="model", classes="grow", allow_blank=False)
-                    yield Static("not connected — press Connect", id="agentmeta",
-                                 markup=False)
+                    with Horizontal(id="agent-sessionbar"):
+                        with Vertical(id="agent-session-field", classes="agent-field"):
+                            yield Label("Session", classes="agent-field-label")
+                            yield Select([], id="agentsession", prompt="session",
+                                         classes="grow")
+                        with Horizontal(id="agent-session-actions"):
+                            yield Button("New session", id="agentnew")
+                            yield Button("Connect", id="agentconnect", variant="primary")
+                            yield Button("Interrupt", id="agentstop")
+                    with Horizontal(id="agent-config"):
+                        with Vertical(id="agent-workspace-field", classes="agent-field"):
+                            yield Label("Workspace", classes="agent-field-label")
+                            yield Input(value=self.opencode_dir or str(Path.cwd()),
+                                        placeholder="workspace dir", id="agentdir")
+                        with Vertical(id="agent-agent-field", classes="agent-field"):
+                            yield Label("Agent", classes="agent-field-label")
+                            yield Select([], id="agentagent", prompt="agent")
+                        with Vertical(id="agent-model-field", classes="agent-field"):
+                            yield Label("Model", classes="agent-field-label")
+                            yield Select([("(server default)", "")], id="agentmodel",
+                                         prompt="model", classes="grow", allow_blank=False)
+                    with Horizontal(id="agent-transcript-head"):
+                        yield Label("Transcript", classes="agent-section-title")
+                        yield Static("not connected — press Connect", id="agentmeta",
+                                     markup=False)
                     yield TextArea("", id="agentlog", read_only=True,
                                    show_line_numbers=False)
-                    yield TextArea("", id="agentprompt")
-                    with Horizontal(id="agent-btns", classes="toolbar"):
+                    with Horizontal(id="agent-prompt-head"):
+                        yield Label("Prompt", classes="agent-section-title")
+                        yield Static("local harness · inference via your opencode providers",
+                                     id="agenthint")
+                    with Horizontal(id="agent-btns"):
+                        yield TextArea("", id="agentprompt")
                         yield Button("Send", id="agentsend", variant="primary")
-                        yield Static("[dim]harness runs locally; inference via your "
-                                     "opencode providers[/dim]")
         yield Static("ready", id="statusbar")
         yield Footer()
 

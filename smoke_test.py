@@ -2455,6 +2455,9 @@ async def test_agent_pilot():
         log = app.query_one("#agentlog", TextArea).text
         assert "earlier question" in log and "earlier answer" in log, log
         assert app._agent_current_session() == "ses_1"
+        agent_select = app.query_one("#agentagent", Select)
+        assert agent_select.value == "build"
+        assert ("Build", "build") in agent_select._options
         app.query_one("#agentprompt", TextArea).text = "next please"
         app.agent_send()
         for _ in range(40):
@@ -2495,6 +2498,85 @@ async def test_agent_pilot():
         print("agent pilot: OK")
 
 
+@patch("llama_tui.app.save_config", new=lambda cfg: True)
+async def test_agent_layout():
+    """Agent controls stay labeled, ordered, and visible down to 44 columns."""
+    app = LlamaTUI()
+    app.connect = lambda: None
+    app.hf_search = lambda: None
+    async with app.run_test(size=(140, 45)) as pilot:
+        await pilot.press("6")
+        agent_select = app.query_one("#agentagent", Select)
+        agent_select.set_options([("Build", "build")])
+        agent_select.value = "build"
+        for width, height in ((140, 45), (100, 35), (75, 32), (60, 28), (44, 24)):
+            await pilot.resize_terminal(width, height)
+            await pilot.pause(0.1)
+            tab = app.query_one("#tab-agent")
+            for wid in ("#agentsession", "#agentnew", "#agentconnect", "#agentstop",
+                        "#agentdir", "#agentagent", "#agentmodel", "#agentlog",
+                        "#agentprompt", "#agentsend"):
+                widget = app.query_one(wid)
+                region = widget.region
+                assert widget.styles.display != "none", (width, wid)
+                assert region.width > 0 and region.height > 0, (width, wid, region)
+                assert tab.region.x <= region.x and region.right <= tab.region.right, \
+                    (width, wid, region, tab.region)
+                assert tab.region.y <= region.y and region.bottom <= tab.region.bottom, \
+                    (width, wid, region, tab.region)
+            for field_id, title in (("#agent-session-field", "Session"),
+                                    ("#agent-workspace-field", "Workspace"),
+                                    ("#agent-agent-field", "Agent"),
+                                    ("#agent-model-field", "Model")):
+                label = app.query_one(field_id).query_one(".agent-field-label")
+                assert str(label.render()) == title
+                assert label.region.width >= len(title), (width, title, label.region)
+            for wid in ("#agentnew", "#agentconnect", "#agentstop", "#agentsend"):
+                button = app.query_one(wid)
+                assert button.region.width >= len(str(button.label)) + 2, \
+                    (width, wid, button.region)
+                rendered = "\n".join(
+                    button.render_line(y).text for y in range(button.size.height))
+                assert str(button.label) in rendered, (width, wid, rendered)
+            prompt = app.query_one("#agentprompt")
+            send = app.query_one("#agentsend")
+            assert prompt.region.y == send.region.y, (width, prompt.region, send.region)
+            assert prompt.region.right <= send.region.x
+            if width < 76:
+                assert prompt.content_region.height > 0, (width, "unfocused")
+                prompt.focus()
+                await pilot.pause(0.05)
+                assert prompt.has_focus
+                assert prompt.content_region.height > 0, (width, "focused")
+                app.query_one("#agentdir").focus()
+                await pilot.pause(0.05)
+            log = app.query_one("#agentlog")
+            assert log.region.height >= prompt.region.height * 2, \
+                (width, log.region, prompt.region)
+
+        # Long errors wrap completely at micro width. The transcript keeps its
+        # minimum height, and the tab scrolls to keep the composer reachable.
+        meta = app.query_one("#agentmeta")
+        long_meta = (
+            "connect failed: opencode 503: provider unavailable while loading "
+            "workspace agents and models; check the harness URL, credentials, "
+            "and local service logs")
+        meta.update(long_meta)
+        await pilot.pause(0.1)
+        assert meta.region.height > 1
+        rendered = " ".join(
+            meta.render_line(y).text.strip() for y in range(meta.size.height))
+        assert rendered.split() == long_meta.split(), (rendered, long_meta)
+        assert app.query_one("#agent-transcript-head").region.height == \
+            meta.region.height
+        assert app.query_one("#agentlog").content_region.height >= 4
+        assert tab.max_scroll_y > 0
+        tab.scroll_end(animate=False)
+        await pilot.pause(0.1)
+        assert send.region.bottom <= tab.region.bottom, (send.region, tab.region)
+        print("agent layout: OK (140/100/75/60/44 columns; focus + metadata)")
+
+
 if __name__ == "__main__":
     test_parser()
     test_opencode_sync()
@@ -2533,4 +2615,5 @@ if __name__ == "__main__":
     test_agent()
     asyncio.run(test_boot())
     asyncio.run(test_agent_pilot())
+    asyncio.run(test_agent_layout())
     print("SMOKE PASS")
