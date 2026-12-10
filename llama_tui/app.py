@@ -3,7 +3,6 @@
 from __future__ import annotations
 
 import asyncio
-import hashlib
 import os
 import shlex
 import time
@@ -65,6 +64,15 @@ from .ini import IniDoc
 from .opencode import OPENCODE_DEFAULT_PROVIDER
 from .screens import ConfirmScreen, HelpScreen, PromptScreen
 from .settings_test import SettingsTestMixin
+
+
+def _ssh_control_path() -> str:
+    """Per-host control socket under ~/.ssh; ssh expands %C itself.
+
+    Kept out of /tmp: a predictable socket name there could be pre-created by
+    another user and hijacked.
+    """
+    return "~/.ssh/llamatui-cm-%C"
 
 
 class _Core:
@@ -1046,11 +1054,9 @@ class _Core:
         if os.name != "nt":
             # connection multiplexing via a unix domain socket; the bundled
             # Win32-OpenSSH client does not support ControlMaster/ControlPath
-            digest = hashlib.sha1(
-                f"{self.ssh_user}@{self.ssh_host}:{self.ssh_port}".encode()).hexdigest()[:12]
             args += [
                 "-o", "ControlMaster=auto",
-                "-o", f"ControlPath=/tmp/llamatui-cm-{digest}",
+                "-o", f"ControlPath={_ssh_control_path()}",
                 "-o", "ControlPersist=300",
             ]
         args += [
