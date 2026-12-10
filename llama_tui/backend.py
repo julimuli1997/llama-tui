@@ -205,7 +205,10 @@ class BackendMixin:
 
         if session != getattr(self, "_session", 0):
             return False
+        was_connected = bool(getattr(self, "backend_up", False))
         self.engine_id = engine_id
+        apply_config = getattr(self, "_apply_engine_config", None)
+        ini_changed = bool(apply_config(engine_id)) if apply_config else False
         self.backend_up = True
         if engine_id == "ollama" and ollama_native:
             self._models = parse_ollama_models(tags_payload, ps_payload)
@@ -224,6 +227,9 @@ class BackendMixin:
         self._set_status(
             f"backend up · {self.engine_label()} — {len(self._models)} preset(s), "
             f"{loaded} loaded · {self.backend_url}")
+        load_ini = getattr(self, "load_ini", None)
+        if ini_changed and was_connected and load_ini is not None:
+            load_ini()
         return True
 
     @work(exclusive=True, group="models-refresh")
@@ -485,6 +491,10 @@ class BackendMixin:
     @work(exclusive=True, group="logs")
     async def fetch_logs(self) -> None:
         session = getattr(self, "_session", 0)
+        if not str(self.log_path or "").strip():
+            self._log_raw = "(no log path configured for this engine)"
+            self._render_logs()
+            return
         rc, out, err = await self._ssh(
             f"tail -n 400 {shlex.quote(self.log_path)} 2>/dev/null")
         if session != getattr(self, "_session", 0):
@@ -560,6 +570,12 @@ class BackendMixin:
             and detected != self.engine_id)
         if engine_changed:
             self.engine_id = detected
+            apply_config = getattr(self, "_apply_engine_config", None)
+            ini_changed = bool(apply_config(detected)) if apply_config else False
+            if ini_changed and getattr(self, "backend_up", False):
+                load_ini = getattr(self, "load_ini", None)
+                if load_ini is not None:
+                    load_ini()
             self.fetch_models()
             self._update_model_table()
             self._update_model_selects()
