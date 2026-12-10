@@ -54,7 +54,7 @@ class BackendMixin:
             if ok or attempt >= attempts:
                 break
             self._set_status(
-                f"waiting for backend … retry {attempt}/{attempts - 1} in {delay:.0f}s")
+                f"waiting for backend … retry {attempt}/{attempts} in {delay:.0f}s")
             await asyncio.sleep(delay)
             if session != getattr(self, "_session", 0):
                 return
