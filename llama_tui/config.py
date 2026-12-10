@@ -307,14 +307,27 @@ def load_config() -> dict:
 
 def save_config(cfg: dict) -> bool:
     """Write settings; False on I/O failure instead of raising into the TUI."""
-    tmp = CONFIG_PATH.with_suffix(".tmp")
+    tmp = None
     try:
         CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
-        tmp.write_text(json.dumps(cfg, indent=2) + "\n")
-        os.chmod(tmp, 0o600)
+        data = (json.dumps(cfg, indent=2) + "\n").encode()
+        # Unique name plus O_EXCL: the file is created 0600, so the token is
+        # never readable by others, not even for the instant before a chmod.
+        tmp = CONFIG_PATH.with_name(
+            f"{CONFIG_PATH.name}.{os.getpid()}-{os.urandom(4).hex()}.tmp")
+        fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data)
+            handle.flush()
+            os.fsync(handle.fileno())
         tmp.replace(CONFIG_PATH)
         os.chmod(CONFIG_PATH, 0o600)
     except (OSError, TypeError, ValueError):
+        if tmp is not None:
+            try:
+                tmp.unlink()
+            except OSError:
+                pass
         return False
     return True
 

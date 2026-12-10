@@ -1460,6 +1460,7 @@ def test_config_permissions():
             mode = stat.S_IMODE(os.stat(path).st_mode)
             assert mode == 0o600, oct(mode)
             assert not (path.parent / "settings.tmp").exists()
+            assert not list(path.parent.glob("settings.json.*.tmp"))
 
             os.chmod(path, 0o644)
             load_config()
