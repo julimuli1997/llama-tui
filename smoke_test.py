@@ -1053,6 +1053,10 @@ def test_empty_models_dir_guards():
 
     class Fake:
         models_dir = ""
+        _session = 0
+        ssh_user = "u"
+        ssh_host = "h"
+        ssh_port = 22
 
         def __init__(self):
             self.notes = []
@@ -1980,6 +1984,12 @@ def test_download_single_flight():
     from llama_tui.downloads import DownloadMixin
 
     class Fake(DownloadMixin):
+        _session = 0
+        ssh_user = "u"
+        ssh_host = "h"
+        ssh_port = 22
+        models_dir = "/models"
+
         def __init__(self):
             self._active_downloads = {}
             self._notified = []
@@ -2045,7 +2055,7 @@ def test_download_single_flight():
             self.ssh_calls.append(args)
             return 0, "", ""
 
-        async def _prepare_destination(self, dest, size):
+        async def _prepare_destination(self, dest, size, session=None, target=None):
             # Simulates cancel_download landing while the user decides.
             self._download_cancelled.add("dl")
             self._active_downloads.pop("dl", None)
@@ -2088,13 +2098,19 @@ def test_install_repo_check():
     """Install compatibility is checked against the install repo, not the HF repo."""
     from llama_tui.downloads import DownloadMixin
 
-    class Fake:
+    class Fake(DownloadMixin):
+        _session = 0
+
         def __init__(self):
             self._active_downloads = {}
             self._hf_repo = "org/hf-picked"
             self._inst_repo = "org/inst-picked"
             self.ssh_ok = True
             self.checked = []
+            self.ssh_user = "u"
+            self.ssh_host = "h"
+            self.ssh_port = 22
+            self.models_dir = "/models"
 
         def is_ini_engine(self):
             return True
