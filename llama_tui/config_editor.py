@@ -113,6 +113,9 @@ class ConfigEditorMixin:
 
     @work(exclusive=True, group="ini")
     async def load_ini(self) -> None:
+        if getattr(self, "_dirty", False):
+            self.notify("unsaved config changes — reload skipped", severity="warning")
+            return
         session = getattr(self, "_session", 0)
         if not str(self.ini_path or "").strip():
             self.ini = IniDoc()

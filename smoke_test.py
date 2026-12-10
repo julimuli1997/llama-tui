@@ -533,6 +533,33 @@ def test_current_config_text_missing_widget():
     print("config text fallback: OK")
 
 
+def test_load_ini_dirty_guard():
+    """A dirty editor must never be replaced by a background reload."""
+    from llama_tui.config_editor import ConfigEditorMixin
+
+    class Fake:
+        _dirty = True
+        _session = 1
+        ini_path = "/s/models.ini"
+
+        def __init__(self):
+            self.notes = []
+            self.ssh_calls = []
+
+        def notify(self, text, severity=None):
+            self.notes.append((text, severity))
+
+        async def _ssh(self, cmd, timeout=60):
+            self.ssh_calls.append(cmd)
+            return 0, "should not run", ""
+
+    fake = Fake()
+    asyncio.run(ConfigEditorMixin.load_ini.__wrapped__(fake))
+    assert fake.ssh_calls == [], fake.ssh_calls
+    assert fake.notes and "reload skipped" in fake.notes[0][0], fake.notes
+    print("load_ini dirty guard: OK")
+
+
 def test_server_profiles():
     """Server profiles: migration, sanitizing, and field round-trips."""
     from llama_tui.config import (
@@ -1878,6 +1905,7 @@ if __name__ == "__main__":
     test_startup_detection()
     test_model_state_failure()
     test_current_config_text_missing_widget()
+    test_load_ini_dirty_guard()
     test_server_profiles()
     test_merged_config_active_profile()
     test_neutral_defaults()
