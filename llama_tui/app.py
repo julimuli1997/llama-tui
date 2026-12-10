@@ -1264,10 +1264,13 @@ class _Core:
 
     async def _restart_router(self, confirm: bool) -> None:
         router_cmd = str(getattr(self, "router_cmd", "") or "")
+        # Snapshot engine state: concurrent test_ssh / _fetch_models workers can
+        # flip engine_id while the confirm dialog is open.
+        engine_id = self.engine_id
         ollama_hint = bool(getattr(self, "_ollama_version_hint", False))
-        if ((self.engine_id == "ollama" or ollama_hint)
+        if ((engine_id == "ollama" or ollama_hint)
                 and "ollama" not in router_cmd.lower()):
-            if self.engine_id != "ollama" and ollama_hint:
+            if engine_id != "ollama" and ollama_hint:
                 self._set_status(
                     "Ollama version detected but model API is unavailable; "
                     "restart refused")
@@ -1280,7 +1283,7 @@ class _Core:
                 self.notify("set router_cmd to an ollama serve command first",
                             severity="error")
             return
-        engine = ENGINES.get(self.engine_id, ENGINES["llama"])
+        engine = ENGINES.get(engine_id, ENGINES["llama"])
         if confirm:
             ok = await self.push_screen_wait(ConfirmScreen(
                 f"Restart {engine.label} server?",
@@ -1291,10 +1294,22 @@ class _Core:
                 danger=True, yes="Restart router"))
             if not ok:
                 return
+            # Any engine change during the dialog invalidates the snapshot: the
+            # stop below would target the old engine and leave the new process
+            # running/colliding. Refuse and let the user retry with fresh state.
+            if (self.engine_id != engine_id
+                    or bool(getattr(self, "_ollama_version_hint", False)) != ollama_hint):
+                self._set_status(
+                    "backend changed while confirming; restart refused — retry")
+                self.notify(
+                    "the backend changed while the confirm dialog was open, "
+                    "so restart is refused — retry the restart to use the new backend",
+                    severity="error")
+                return
         self._set_status(f"stopping {engine.label} …")
         # Stop and start MUST be separate ssh commands. The bracketed pattern
         # keeps pkill from matching this shell's own command line.
-        await self._ssh(stop_command(self.engine_id), timeout=20)
+        await self._ssh(stop_command(engine_id), timeout=20)
         self._set_status("starting router …")
         rc, out, err = await self._ssh(self.router_cmd, timeout=40)
         self.backend_up = False
