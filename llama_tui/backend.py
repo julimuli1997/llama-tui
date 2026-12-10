@@ -525,9 +525,13 @@ class BackendMixin:
     @work(exclusive=True, group="ssh")
     async def test_ssh(self) -> None:
         session = getattr(self, "_session", 0)
-        models_dir = shlex.quote(self.models_dir)
+        models_dir = str(self.models_dir or "").strip()
+        disk_probe = (
+            f"echo ---DISK---; df -h {shlex.quote(models_dir)} | tail -1; "
+            if models_dir
+            else "echo ---DISK---; echo 'disk not configured'; ")
         script = (
-            f"echo ---DISK---; df -h {models_dir} | tail -1; "
+            f"{disk_probe}"
             "echo ---GPU---; nvidia-smi --query-gpu=name,memory.used,memory.total,utilization.gpu "
             "--format=csv,noheader 2>/dev/null || echo 'no nvidia-smi'; "
             f"echo ---PROC---; {process_grep_command()}"
