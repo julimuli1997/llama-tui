@@ -2114,6 +2114,38 @@ def test_auth_headers():
     print("auth headers: OK")
 
 
+def test_ssh_control_path():
+    """ssh control socket must live under ~/.ssh, not in predictable /tmp."""
+    from llama_tui import app as app_module
+
+    assert app_module._ssh_control_path() == "~/.ssh/llamatui-cm-%C"
+    if os.name == "nt":
+        print("ssh control path: OK (windows, no ControlPath)")
+        return
+
+    captured = {}
+
+    class FakeProc:
+        returncode = 0
+
+        async def communicate(self):
+            return b"", b""
+
+    async def fake_exec(*args, **kwargs):
+        captured["args"] = args
+        return FakeProc()
+
+    fake = types.SimpleNamespace(ssh_user="u", ssh_host="h.example", ssh_port=22)
+    with patch("llama_tui.app.asyncio.create_subprocess_exec", new=fake_exec):
+        rc, _out, _err = asyncio.run(app_module._Core._ssh(fake, "true"))
+    assert rc == 0, rc
+    args = captured["args"]
+    assert "ControlPath=~/.ssh/llamatui-cm-%C" in args, args
+    assert "ControlMaster=auto" in args and "ControlPersist=300" in args, args
+    assert not any("/tmp/llamatui-cm-" in arg for arg in args), args
+    print("ssh control path: OK")
+
+
 if __name__ == "__main__":
     test_parser()
     test_opencode_sync()
@@ -2125,6 +2157,7 @@ if __name__ == "__main__":
     test_find_injection()
     test_config_permissions()
     test_auth_headers()
+    test_ssh_control_path()
     test_startup_detection()
     test_model_state_failure()
     test_backend_session_recheck()
