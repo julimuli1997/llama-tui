@@ -215,7 +215,10 @@ class BackendMixin:
         else:
             self._models = parse_models(engine_id, payload)
         if not self._models and engine_id == "strata":
-            self._models = await self._strata_config_models(health)
+            strata_models = await self._strata_config_models(health)
+            if session != getattr(self, "_session", 0):
+                return False
+            self._models = strata_models
         self._last_models_refresh = time.time()
         self._update_model_table()
         self._update_model_selects()
@@ -389,6 +392,7 @@ class BackendMixin:
             await self._change_model_state(mid, "unload")
 
     async def _change_model_state(self, model_id: str, action: str) -> None:
+        session = getattr(self, "_session", 0)
         self._set_status(f"{action}ing {model_id} …")
         candidates = (load_requests(self.engine_id, model_id) if action == "load"
                       else unload_requests(self.engine_id, model_id))
@@ -414,6 +418,8 @@ class BackendMixin:
                     break
                 last_error = ""
                 break
+        if session != getattr(self, "_session", 0):
+            return
         if last_error:
             self._set_status(f"{action} failed: {last_error}")
             self.notify(f"{action} failed: {last_error}", severity="error")
@@ -425,6 +431,8 @@ class BackendMixin:
         self._set_status(f"{action} requested for {model_id}")
         self.notify(f"{action} requested: {model_id}")
         await asyncio.sleep(1.0)
+        if session != getattr(self, "_session", 0):
+            return
         await self._fetch_models()
 
     @work(exclusive=True, group="sse")

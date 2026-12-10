@@ -516,6 +516,172 @@ def test_model_state_failure():
     print("model-state failure: OK")
 
 
+def test_backend_session_recheck():
+    """A profile switch during a backend await must discard the late result."""
+    from llama_tui.backend import BackendMixin
+
+    class Response:
+        status_code = 200
+        headers = {}
+        content = b"x"
+
+        def json(self):
+            return {"models": []}
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url):
+            return Response()
+
+    class FetchFake:
+        configured_engine = "strata"
+        backend_url = "http://example.invalid"
+        engine_id = "strata"
+        backend_up = False
+        ssh_ok = False
+        _models = []
+        _selected_model_id = ""
+        _last_models_refresh = 0.0
+        ini_path = "/s/config.json"
+        _session = 3
+
+        def _client_timeout(self, value=12):
+            return None
+
+        def _auth_headers(self):
+            return {}
+
+        async def _strata_config_models(self, health):
+            self._session += 1
+            return [{"id": "late"}]
+
+        def _set_status(self, text):
+            pass
+
+        def _update_model_table(self):
+            pass
+
+        def _update_model_selects(self):
+            pass
+
+        def _update_chips(self):
+            pass
+
+        def engine_label(self):
+            return "Strata"
+
+    fetched = FetchFake()
+    fetched._fetch_models = types.MethodType(BackendMixin._fetch_models, fetched)
+
+    async def run_fetch():
+        with patch("llama_tui.backend.httpx.AsyncClient", Client):
+            return await fetched._fetch_models()
+
+    assert asyncio.run(run_fetch()) is False
+    assert fetched._models == [], fetched._models
+    assert fetched._last_models_refresh == 0.0
+    print("fetch models session recheck: OK")
+
+
+def test_change_model_state_session_recheck():
+    """Model actions must not refresh after a profile switch."""
+    from llama_tui.backend import BackendMixin
+
+    class Response:
+        status_code = 200
+        content = b"x"
+
+        def json(self):
+            return {"success": True}
+
+    class Fake:
+        engine_id = "llama"
+        backend_url = "http://example.invalid"
+        _session = 1
+
+        def __init__(self):
+            self.notes = []
+
+        def _client_timeout(self, value=12):
+            return None
+
+        def _auth_headers(self):
+            return {}
+
+        def _set_status(self, text):
+            pass
+
+        def notify(self, text, severity=None):
+            self.notes.append((text, severity))
+
+        async def _fetch_models(self):
+            raise AssertionError("must not refresh a stale session")
+
+    class PostClient:
+        holder = None
+
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def post(self, url, json=None):
+            PostClient.holder._session += 1
+            return Response()
+
+    fake = Fake()
+    PostClient.holder = fake
+    fake._change_model_state = types.MethodType(
+        BackendMixin._change_model_state, fake)
+
+    async def run_post_change():
+        with patch("llama_tui.backend.httpx.AsyncClient", PostClient):
+            await fake._change_model_state("m1", "load")
+
+    asyncio.run(run_post_change())
+    assert fake._session == 2, fake._session
+    assert fake.notes == [], fake.notes
+
+    # The session can also change during the settle sleep: the second check
+    # must catch it before _fetch_models runs.
+    class SleepClient(PostClient):
+        async def post(self, url, json=None):
+            return Response()
+
+    sleeper = Fake()
+    SleepClient.holder = sleeper
+    sleeper._change_model_state = types.MethodType(
+        BackendMixin._change_model_state, sleeper)
+
+    async def fake_sleep(_seconds):
+        sleeper._session += 1
+
+    async def run_sleep_change():
+        with patch("llama_tui.backend.httpx.AsyncClient", SleepClient), \
+                patch("llama_tui.backend.asyncio.sleep", fake_sleep):
+            await sleeper._change_model_state("m1", "load")
+
+    asyncio.run(run_sleep_change())
+    assert sleeper._session == 2, sleeper._session
+    assert sleeper.notes and "load requested" in sleeper.notes[0][0], sleeper.notes
+    print("model state session recheck: OK")
+
+
 def test_current_config_text_missing_widget():
     """JSON engines must never fall back to stale ini_text."""
     from llama_tui.config_editor import ConfigEditorMixin
@@ -1406,6 +1572,8 @@ if __name__ == "__main__":
     test_config_permissions()
     test_startup_detection()
     test_model_state_failure()
+    test_backend_session_recheck()
+    test_change_model_state_session_recheck()
     test_current_config_text_missing_widget()
     test_server_profiles()
     test_engine_configs()
