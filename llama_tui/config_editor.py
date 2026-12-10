@@ -643,9 +643,11 @@ class ConfigEditorMixin:
         return entries
 
     def _opencode_api_key(self, engine_id: str, token: str) -> str:
-        """Per-engine key: llama.cpp can defer to an env var, the others embed it."""
-        if engine_id in ("strata", "basalt") and token:
-            return token
+        """Per-engine key: never write the token, only its env var reference."""
+        if engine_id == "strata" and token:
+            return "{env:STRATA_API_KEY}"
+        if engine_id == "basalt" and token:
+            return "{env:BASALT_API_KEY}"
         if engine_id == "llama" and token:
             return "{env:LLAMACPP_API_KEY}"
         return "no-key-required"
