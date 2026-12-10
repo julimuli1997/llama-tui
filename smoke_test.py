@@ -516,6 +516,71 @@ def test_model_state_failure():
     print("model-state failure: OK")
 
 
+def test_ssh_session_guard():
+    """A stale session is refused before any ssh process is spawned."""
+    from llama_tui.app import _Core
+
+    class Fake:
+        _session = 5
+        ssh_user = "live"
+        ssh_host = "live.example"
+        ssh_port = 22
+
+    fake = Fake()
+    fake._ssh = types.MethodType(_Core._ssh, fake)
+
+    async def run():
+        return await fake._ssh("true", session=4)
+
+    rc, out, err = asyncio.run(run())
+    assert (rc, out, err) == (130, "", "stale session"), (rc, out, err)
+    print("ssh session guard: OK")
+
+
+def test_restart_session_guard():
+    """A profile switch while the confirm dialog is open refuses the restart."""
+    from llama_tui.app import _Core
+
+    class Fake:
+        engine_id = "llama"
+        router_cmd = "llama serve"
+        _ollama_version_hint = False
+        ssh_user = "live"
+        ssh_host = "live.example"
+        ssh_port = 22
+        _session = 1
+
+        def __init__(self):
+            self.calls = []
+            self.notes = []
+            self.statuses = []
+
+        async def push_screen_wait(self, screen):
+            self._session += 1
+            return True
+
+        async def _ssh(self, cmd, timeout=60, session=None, target=None):
+            self.calls.append((cmd, session, target))
+            return 0, "", ""
+
+        def _set_status(self, text):
+            self.statuses.append(text)
+
+        def notify(self, text, severity=None):
+            self.notes.append((text, severity))
+
+        def _update_chips(self):
+            pass
+
+    fake = Fake()
+    fake._restart_router = types.MethodType(_Core._restart_router, fake)
+
+    asyncio.run(fake._restart_router(confirm=True))
+    assert fake.calls == [], fake.calls
+    assert any("refused" in text for text, _severity in fake.notes), fake.notes
+    print("restart session guard: OK")
+
+
 def test_current_config_text_missing_widget():
     """JSON engines must never fall back to stale ini_text."""
     from llama_tui.config_editor import ConfigEditorMixin
@@ -1406,6 +1471,8 @@ if __name__ == "__main__":
     test_config_permissions()
     test_startup_detection()
     test_model_state_failure()
+    test_ssh_session_guard()
+    test_restart_session_guard()
     test_current_config_text_missing_widget()
     test_server_profiles()
     test_engine_configs()

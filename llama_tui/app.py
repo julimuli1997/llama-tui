@@ -1037,7 +1037,13 @@ class _Core:
 
     # ---------------- ssh plumbing ----------------
 
-    async def _ssh(self, cmd: str, timeout: float = 60) -> tuple[int, str, str]:
+    async def _ssh(self, cmd: str, timeout: float = 60,
+                   session: int | None = None,
+                   target: tuple[str, str, int] | None = None) -> tuple[int, str, str]:
+        if session is not None and session != self._session:
+            return 130, "", "stale session"
+        user, host, port = (target if target is not None
+                            else (self.ssh_user, self.ssh_host, self.ssh_port))
         args = [
             "ssh",
             "-o", "BatchMode=yes",
@@ -1047,15 +1053,15 @@ class _Core:
             # connection multiplexing via a unix domain socket; the bundled
             # Win32-OpenSSH client does not support ControlMaster/ControlPath
             digest = hashlib.sha1(
-                f"{self.ssh_user}@{self.ssh_host}:{self.ssh_port}".encode()).hexdigest()[:12]
+                f"{user}@{host}:{port}".encode()).hexdigest()[:12]
             args += [
                 "-o", "ControlMaster=auto",
                 "-o", f"ControlPath=/tmp/llamatui-cm-{digest}",
                 "-o", "ControlPersist=300",
             ]
         args += [
-            "-p", str(self.ssh_port),
-            f"{self.ssh_user}@{self.ssh_host}", cmd,
+            "-p", str(port),
+            f"{user}@{host}", cmd,
         ]
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -1303,6 +1309,10 @@ class _Core:
         # flip engine_id while the confirm dialog is open.
         engine_id = self.engine_id
         ollama_hint = bool(getattr(self, "_ollama_version_hint", False))
+        # Snapshot the SSH destination too: a profile switch must not redirect
+        # the stop/start commands to another server.
+        session = self._session
+        ssh_target = (self.ssh_user, self.ssh_host, self.ssh_port)
         if ((engine_id == "ollama" or ollama_hint)
                 and "ollama" not in router_cmd.lower()):
             if engine_id != "ollama" and ollama_hint:
@@ -1341,12 +1351,28 @@ class _Core:
                     "so restart is refused — retry the restart to use the new backend",
                     severity="error")
                 return
+            # A profile switch during the dialog moved the stop/start to another
+            # server. Refuse: stopping the wrong box is destructive.
+            if session != self._session:
+                self._set_status(
+                    "session changed while confirming; restart refused — retry")
+                self.notify(
+                    "the server profile changed while the confirm dialog was open, "
+                    "so restart is refused — retry the restart on the new server",
+                    severity="error")
+                return
         self._set_status(f"stopping {engine.label} …")
         # Stop and start MUST be separate ssh commands. The bracketed pattern
         # keeps pkill from matching this shell's own command line.
-        await self._ssh(stop_command(engine_id), timeout=20)
+        rc, _out, err = await self._ssh(
+            stop_command(engine_id), timeout=20, session=session, target=ssh_target)
+        if rc == 130:
+            self._set_status("stale session — restart aborted")
+            self.notify("the server profile changed; restart aborted", severity="error")
+            return
         self._set_status("starting router …")
-        rc, out, err = await self._ssh(self.router_cmd, timeout=40)
+        rc, out, err = await self._ssh(
+            self.router_cmd, timeout=40, session=session, target=ssh_target)
         self.backend_up = False
         self._update_chips()
         if rc != 0:
