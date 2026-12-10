@@ -90,186 +90,239 @@ class _Core:
 
     /* ---- top bar ------------------------------------------------------ */
     #topbar {
-        height: 1;
+        height: 2;
         background: $background;
-        padding: 0 1;
+        border-bottom: solid $oc-border-subtle;
+        padding: 0 2;
+        align: left middle;
     }
     #brand {
         width: auto;
-        color: $primary;
+        color: $foreground;
         text-style: bold;
+        border-left: solid $primary;
+        padding: 0 1;
         margin-right: 2;
     }
     .chip {
         width: auto;
-        margin-right: 2;
+        height: 1;
+        background: $panel;
         color: $oc-muted;
+        padding: 0 1;
+        margin-right: 1;
     }
     #clock {
         dock: right;
         width: auto;
+        background: transparent;
         color: $oc-muted;
     }
 
     /* ---- shell -------------------------------------------------------- */
     #body { height: 1fr; }
     #sidebar {
-        width: 34;
+        width: 40;
         min-width: 26;
-        background: $background;
+        background: $surface;
         border-right: solid $oc-border-subtle;
-        padding: 0 1;
-        scrollbar-size-vertical: 1;
+        padding: 0 2;
+        scrollbar-size-vertical: 0;
     }
     #sidebar.sidebar-hidden { display: none; }
     #sidebar .section {
         height: 1;
-        text-style: bold;
-        color: $accent;
-        margin-top: 1;
+        color: $oc-muted;
+        margin-top: 0;
     }
     #sidebar Input {
-        height: 1;
+        background: $background;
         margin-bottom: 1;
-        border: none;
-        background: $surface;
     }
+    #backendurl, #sshhost { margin-bottom: 0; }
     #sidebar Select {
+        background: $background;
         margin-bottom: 1;
-        border: none;
-        background: $surface;
     }
-    #sidebar .toolbar { height: auto; }
-    #mainpane { width: 1fr; min-width: 20; }
+    #sidebar .toolbar { margin-top: 1; }
+    #sidebar Button { background: transparent; padding: 0 0; }
+    #sidebar Button.-primary { background: $primary; }
+    #sidebar Button.-error { background: transparent; }
+    #sidebar .toolbar { margin-bottom: 1; }
+    #machineinfo, #sb-models, #modelsdir { color: $oc-muted; }
+    #mainpane { width: 1fr; min-width: 20; background: $background; }
 
     /* ---- tabs --------------------------------------------------------- */
-    TabbedContent { height: 1fr; }
+    TabbedContent { height: 1fr; background: $background; }
     Tabs {
-        height: 2;
+        height: 3;
         background: $background;
         border-bottom: solid $oc-border-subtle;
+        padding: 0 1;
     }
     Tab {
-        height: 2;
+        height: 3;
         padding: 0 2;
-        background: $background;
+        margin-right: 1;
+        background: transparent;
         color: $oc-muted;
+        content-align: center middle;
     }
+    Tab:hover { background: $surface; color: $foreground; }
     Tab.-active {
-        color: $primary;
-        text-style: bold underline;
+        background: $panel;
+        color: $foreground;
+        text-style: bold;
     }
     TabPane {
         height: 1fr;
         padding: 1 2;
         overflow: auto;
+        background: $background;
+        scrollbar-size-vertical: 0;
     }
+    #detailpanel, #configscroll, #testscroll, #featuresscroll { scrollbar-size-vertical: 0; }
 
     /* ---- generic controls -------------------------------------------- */
-    .toolbar { height: auto; }
+    .toolbar { height: 3; margin-bottom: 1; }
     .toolbar > Input { width: 1fr; min-width: 0; }
-    .toolbar > Select { width: 24; min-width: 10; }
+    .toolbar > Select { width: 24; min-width: 10; margin-left: 1; }
     .toolbar > Select.grow { width: 1fr; min-width: 16; }
     .toolbar > Checkbox { width: auto; margin-left: 1; }
     .toolbar > ProgressBar { width: 1fr; min-width: 8; margin: 0 1; }
     .toolbar > Button { margin-left: 1; }
-    .row { height: auto; }
+    .toolbar > Button:first-child, .toolbar > Select:first-child { margin-left: 0; }
+    .toolbar.btnrow > Button { width: 1fr; }
+    #dlbtn, #dlcancel, #instinstall, #instcancel { width: 14; }
+    #instcheck, #instguess { width: 18; }
+    #test-btns > Button { width: 18; }
+    #inisave, #inireload, #delsection { min-width: 12; }
+    .widebtn { width: 23; }
+    #btns > Button, #prompt-btns > Button, #recipe-btns > Button,
+    #settings-btns > Button { min-width: 16; }
+    .row { height: 3; margin-bottom: 1; }
     .row > Input { width: 1fr; min-width: 0; }
     .row > Select { width: 1fr; min-width: 0; }
-    .row > Button { width: auto; min-width: 6; margin-left: 1; }
+    .row > Button { width: auto; min-width: 8; margin-left: 1; }
 
     Input {
-        height: 1;
-        border: none;
+        height: 3;
+        border: solid $oc-border-subtle;
         background: $surface;
         color: $foreground;
         padding: 0 1;
     }
-    Input:focus { background: $panel; color: $foreground; }
+    Input:focus { border: solid $primary; background: $panel; }
     Select {
-        height: 1;
-        border: none;
+        height: 3;
+        border: solid $oc-border-subtle;
         background: $surface;
+        color: $foreground;
     }
     Select > SelectCurrent {
         height: 1;
         border: none;
-        background: $surface;
-    }
-    Select:focus > SelectCurrent { background: $panel; }
-    Checkbox { background: transparent; }
-    Button {
-        height: 1;
-        min-height: 1;
-        min-width: 7;
-        border: none;
-        background: $panel;
+        background: transparent;
         color: $foreground;
         padding: 0 1;
     }
-    Button:hover { background: $primary 30%; }
-    Button.-primary { background: $primary; color: $background; text-style: bold; }
-    Button.-success { background: $success 35%; color: $foreground; }
-    Button.-error { background: $error 35%; color: $foreground; }
-    Button.-warning { background: $warning 35%; color: $background; }
+    Select:focus { border: solid $primary; background: $panel; }
+    Select:focus > SelectCurrent { background: transparent; }
+    Checkbox { background: transparent; color: $oc-muted; }
+    Checkbox:focus { color: $foreground; }
+    Button {
+        height: 3;
+        min-height: 3;
+        min-width: 6;
+        border: solid $oc-border-subtle;
+        background: transparent;
+        color: $foreground;
+        padding: 0 1;
+        text-align: center;
+        content-align: center middle;
+    }
+    Button:hover { background: transparent; border: solid $oc-border-active; }
+    Button.-primary {
+        background: $primary;
+        border: solid $primary;
+        color: $background;
+        text-style: bold;
+    }
+    Button.-primary:hover { background: $primary 85%; }
+    Button.-success {
+        background: transparent;
+        border: solid $success 45%;
+        color: $success;
+    }
+    Button.-error {
+        background: transparent;
+        border: solid $error 45%;
+        color: $error;
+    }
+    Button.-warning {
+        background: transparent;
+        border: solid $warning 45%;
+        color: $warning;
+    }
     Button:disabled { opacity: 0.45; }
     ProgressBar { height: 1; margin: 1 0; }
-    ProgressBar > .bar--bar { color: $primary; }
-    ProgressBar > .bar--complete { color: $success; }
+    ProgressBar > .bar--bar { color: $oc-border; }
+    ProgressBar > .bar--complete { color: $primary; }
     TextArea {
         background: $surface;
-        border: tall $oc-border;
+        border: solid $oc-border-subtle;
         color: $foreground;
     }
-    TextArea:focus { border: tall $primary; }
-    Rule { color: $oc-border-subtle; }
-    Label.section { color: $accent; text-style: bold; margin-top: 1; height: 1; }
+    TextArea:focus { border: solid $primary; }
+    Rule { color: $oc-border-subtle; margin: 1 0; }
+    Label.section { color: $oc-muted; text-style: bold; margin-top: 1; height: 1; }
 
     /* ---- tables ------------------------------------------------------- */
-    .tables { height: 1fr; min-height: 6; }
-    .tablebox { width: 1fr; height: 100%; }
+    .tables { height: 1fr; min-height: 6; margin-bottom: 1; }
+    .tablebox { width: 1fr; height: 100%; margin-right: 1; }
     DataTable {
         width: 1fr;
         height: 1fr;
         background: $background;
         border: none;
-        scrollbar-size-vertical: 1;
+        scrollbar-size-vertical: 0;
         scrollbar-size-horizontal: 0;
     }
     DataTable > .datatable--header {
-        background: $surface;
+        background: $background;
         color: $oc-muted;
         text-style: bold;
     }
-    DataTable > .datatable--cursor { background: $primary 35%; color: $foreground; }
+    DataTable > .datatable--cursor { background: $panel; color: $foreground; }
     DataTable > .datatable--hover { background: $surface; }
-    DataTable:focus > .datatable--cursor { background: $primary 50%; color: $background; }
+    DataTable:focus > .datatable--cursor { background: $primary 30%; color: $foreground; text-style: bold; }
     DataTable > .datatable--odd-row { background: $background; }
-    DataTable > .datatable--even-row { background: $surface 40%; }
+    DataTable > .datatable--even-row { background: $background; }
 
     /* ---- status ------------------------------------------------------- */
-    #status-summary { height: auto; min-height: 1; color: $oc-muted; margin-bottom: 1; }
+    #status-summary { height: auto; min-height: 1; color: $foreground; margin-bottom: 1; }
     .split { height: 1fr; min-height: 8; }
     #detailpanel {
-        width: 42;
+        width: 36;
         height: 100%;
         background: $surface;
-        border: solid $oc-border-subtle;
-        padding: 0 1;
+        border: none;
+        padding: 1 2;
+        margin-left: 1;
     }
-    #model-details { height: auto; }
-    #logpanel { height: 10; min-height: 5; margin-top: 1; }
-    #logpanel .toolbar { height: 3; }
-    #logarea { height: 1fr; }
+    #model-details { height: auto; color: $oc-muted; }
+    #logpanel { height: 13; min-height: 7; margin-top: 1; }
+    #logpanel .toolbar { height: 3; margin-bottom: 1; }
+    #logarea { height: 1fr; background: $surface; border: none; padding: 0 1; }
 
     /* ---- download / install ------------------------------------------ */
     #dlstatus, #inststatus { height: auto; min-height: 1; color: $oc-muted; }
     #featuresscroll {
         height: auto;
         max-height: 12;
-        border: solid $oc-border-subtle;
+        border: none;
         background: $surface;
-        padding: 0 1;
+        padding: 1 2;
         margin: 1 0;
     }
     #features { height: auto; }
@@ -286,36 +339,41 @@ class _Core:
     #configwrap.server-managed .ini-only { display: none; }
     #rawhint { height: auto; color: $oc-muted; margin: 0 0 1 0; }
     #keys { height: auto; }
-    .kvrow { height: auto; }
+    .kvrow { height: 3; margin-bottom: 1; }
     .kvrow > Label {
-        width: 22;
+        width: 24;
         min-width: 12;
-        height: 1;
+        height: 3;
         content-align: left middle;
         color: $oc-muted;
     }
     .kvrow > Input { width: 1fr; min-width: 0; }
-    .kvrow > Button { width: 5; min-width: 5; height: 1; margin-left: 1; }
-    .kvrow > Button.del { background: $error 30%; }
+    .kvrow > Button { width: 6; min-width: 6; height: 3; margin-left: 1; }
+    .kvrow > Button.del { background: transparent; }
     #recipedesc { height: auto; min-height: 1; color: $oc-muted; margin: 0 0 1 0; }
     #config-section-label { color: $oc-muted; }
     .spacer { height: 1; }
 
     /* ---- test --------------------------------------------------------- */
     #testscroll { height: 1fr; }
-    #testprompt { height: 5; }
+    #testprompt { height: 5; background: $surface; border: none; }
     #testmeta { height: auto; min-height: 1; color: $oc-muted; margin: 1 0; }
     #testresult {
         height: auto;
         background: $surface;
-        border: solid $oc-border-subtle;
-        padding: 1 1;
+        border: none;
+        padding: 1 2;
         min-height: 4;
     }
-    #test-btns { height: auto; }
+    #test-btns { height: 3; }
 
     /* ---- footer / status --------------------------------------------- */
-    #statusbar { height: 1; background: $surface; color: $oc-muted; padding: 0 1; }
+    #statusbar {
+        height: 1;
+        background: $background;
+        color: $oc-muted;
+        padding: 0 2;
+    }
     Footer { height: 1; background: $surface; color: $oc-muted; }
     FooterKey { background: transparent; }
     FooterLabel { background: transparent; }
@@ -327,57 +385,64 @@ class _Core:
     FooterKey > .footer-key--description { color: $oc-muted; }
 
     /* ---- responsive --------------------------------------------------- */
+    Screen.wide .tablebox > .toolbar > Button { width: 1fr; padding: 0 0; }
     Screen.narrow TabPane { padding: 0 1; }
-    Screen.narrow #detailpanel { width: 28; }
+    Screen.narrow #detailpanel { width: 22; }
+    Screen.narrow Button { min-width: 5; }
+    Screen.narrow #tab-status .toolbar > Button { padding: 0 0; }
     Screen.narrow .toolbar > Select { width: 18; }
     Screen.narrow .toolbar > Select.grow { width: 1fr; }
     Screen.narrow .tables { layout: vertical; }
-    Screen.narrow .tables > .tablebox { height: 1fr; }
-    Screen.narrow #logpanel { height: 8; }
+    Screen.narrow .tables > .tablebox { height: 1fr; margin-right: 0; margin-bottom: 1; }
+    Screen.narrow #logpanel { height: 10; }
     Screen.narrow .kvrow > Label { width: 14; }
     Screen.narrow #topbar .chip { display: none; }
 
     Screen.tiny #clock { display: none; }
     Screen.tiny Footer { display: none; }
-    Screen.tiny Tab { padding: 0 1; }
+    Screen.tiny Tab { padding: 0 1; margin-right: 0; }
     Screen.tiny TabPane { padding: 0; }
     Screen.tiny .toolbar { layout: vertical; height: auto; }
     Screen.tiny .toolbar > Input,
     Screen.tiny .toolbar > Select,
     Screen.tiny .toolbar > Checkbox,
     Screen.tiny .toolbar > Button { width: 1fr; margin-left: 0; margin-top: 1; }
-    Screen.tiny .toolbar > Button { height: 2; }
+    Screen.tiny #dlbtn, Screen.tiny #dlcancel, Screen.tiny #instinstall,
+    Screen.tiny #instcancel, Screen.tiny #instcheck, Screen.tiny #instguess,
+    Screen.tiny #test-btns > Button, Screen.tiny .widebtn { width: 1fr; }
     Screen.tiny .split { layout: vertical; }
     Screen.tiny #detailpanel { display: none; }
-    Screen.tiny #logpanel { height: 6; }
-    Screen.tiny #logpanel .toolbar { layout: horizontal; height: auto; }
+    Screen.tiny #logpanel { height: 8; }
+    Screen.tiny #logpanel .toolbar { layout: horizontal; height: 3; }
     Screen.tiny #logpanel .toolbar > Input { width: 1fr; }
     Screen.tiny #logpanel .toolbar > Button { display: none; }
     Screen.tiny #logpanel .toolbar > Checkbox { display: none; }
     Screen.micro #logpanel { display: none; }
+    Screen.micro #useconfig, Screen.micro #scanlocal { display: none; }
     Screen.micro #status-summary { display: none; }
     Screen.micro .split { min-height: 3; }
     Screen.tiny #testprompt { height: 3; }
     Screen.tiny .kvrow > Button.pick { display: none; }
     Screen.tiny .kvrow > Label { width: 11; }
 
-    /* very small terminals: 1-line controls so more fits */
+    /* very small terminals: 1-line borderless controls so more fits */
     Screen.tiny Input { height: 1; border: none; background: $surface; }
-    Screen.tiny Select { height: 1; border: none; }
+    Screen.tiny Select { height: 1; border: none; background: $surface; }
     Screen.tiny Select > SelectCurrent { height: 1; border: none; }
     Screen.tiny Button { height: 1; border: none; min-height: 1; padding: 0 1; }
     Screen.tiny TextArea { border: none; }
     Screen.tiny .toolbar > Button { margin-top: 0; }
-    Screen.tiny #tab-status .toolbar { layout: horizontal; }
-    Screen.tiny #tab-status .toolbar > Button { width: auto; margin-left: 1; }
+    Screen.tiny #tab-status .toolbar { layout: horizontal; height: 1; margin-bottom: 0; }
+    Screen.tiny #tab-status .toolbar > Button { width: auto; margin-left: 1; margin-top: 0; }
     /* status action row is always horizontal */
     #tab-status .toolbar { layout: horizontal; }
+    Screen.tiny .kvrow { height: 1; margin-bottom: 0; }
     Screen.tiny .kvrow > Label,
     Screen.tiny .kvrow > Input,
     Screen.tiny .kvrow > Button { height: 1; }
     Screen.tiny #status-summary { height: 1; }
 
-    Screen.short #logpanel { height: 6; }
+    Screen.short #logpanel { height: 8; }
     Screen.short #detailpanel { height: 8; }
     Screen.short #testprompt { height: 3; }
     """
@@ -755,33 +820,29 @@ class _Core:
             yield Static("", id="clock", classes="chip")
         with Horizontal(id="body"):
             with VerticalScroll(id="sidebar"):
-                yield Label("SERVER", classes="section")
+                yield Label("server", classes="section")
                 yield Select([], id="serverselect", prompt="server")
-                with Horizontal(classes="toolbar"):
+                with Horizontal(classes="toolbar btnrow"):
                     yield Button("New", id="servernew")
                     yield Button("Delete", id="serverdelete", variant="error")
-                yield Label("BACKEND", classes="section")
+                yield Label("backend", classes="section")
                 yield Input(value=self.backend_url, id="backendurl", placeholder="https://host")
-                with Horizontal(classes="toolbar"):
+                with Horizontal(classes="toolbar btnrow"):
                     yield Button("Connect", id="connect", variant="primary")
                     yield Button("Settings", id="opensettings")
-                yield Label("SSH", classes="section")
+                yield Label("ssh", classes="section")
                 yield Input(value=self.ssh_user, id="sshuser", placeholder="user")
                 yield Input(value=self.ssh_host, id="sshhost", placeholder="host")
-                with Horizontal(classes="toolbar"):
+                with Horizontal(classes="toolbar btnrow"):
                     yield Button("Test SSH", id="testssh")
                     yield Button("Logs", id="logs")
-                yield Label("MACHINE", classes="section")
+                yield Label("machine", classes="section")
                 yield Static("(press Test SSH)", id="machineinfo")
-                yield Label("SUMMARY", classes="section")
                 yield Static("", id="sb-models")
                 yield Static("", id="modelsdir")
-                yield Label("ACTIONS", classes="section")
-                with Horizontal(classes="toolbar"):
+                with Horizontal(classes="toolbar btnrow"):
                     yield Button("Refresh", id="refresh")
-                with Horizontal(classes="toolbar"):
                     yield Button("Theme", id="theme")
-                with Horizontal(classes="toolbar"):
                     yield Button("Restart", id="restart", variant="error")
             with TabbedContent(id="mainpane"):
                 with TabPane("status", id="tab-status"):
@@ -863,7 +924,7 @@ class _Core:
                 with TabPane("config", id="tab-config"):
                     with Vertical(id="configwrap"):
                         with Horizontal(classes="toolbar"):
-                            yield Select([], id="sectionselect", prompt="which model",
+                            yield Select([], id="sectionselect", prompt="model",
                                          classes="grow ini-only")
                             yield Button("Reload", id="inireload")
                             yield Button("Save", id="inisave", variant="primary")
@@ -879,30 +940,30 @@ class _Core:
                         yield Static("", id="recipedesc", classes="ini-only")
                         with VerticalScroll(id="configscroll"):
                             yield Static("[dim]models.ini = server settings. [*] = defaults for "
-                                         "every model, [name] = one model. Settings are llama.cpp "
+                                         "every model, \\[name] = one model. Settings are llama.cpp "
                                          "flags such as temp or ctx-size.[/dim]")
                             yield Label("settings for this model", classes="section")
                             yield Vertical(id="keys")
                             with Horizontal(classes="toolbar"):
                                 yield Input(placeholder="setting, e.g. temp", id="newkey")
                                 yield Input(placeholder="value, e.g. 0.7", id="newvalue")
-                                yield Button("Add", id="addkey", variant="primary")
-                                yield Button("Pick key…", id="pickkey")
+                                yield Button("Add", id="addkey", variant="primary", classes="widebtn")
+                                yield Button("Pick key…", id="pickkey", classes="widebtn")
                             Rule()
                             yield Label("new model", classes="section")
                             with Horizontal(classes="toolbar"):
                                 yield Input(placeholder="model name (opencode asks for this)",
                                             id="newsection")
-                                yield Button("Add", id="addsection")
+                                yield Button("Add", id="addsection", classes="widebtn")
                             with Horizontal(classes="toolbar"):
                                 yield Input(placeholder="gguf file path on server",
                                             id="newmodel")
-                                yield Button("Browse…", id="browsemodel")
-                                yield Button("Add model", id="addsectionmodel")
+                                yield Button("Browse…", id="browsemodel", classes="widebtn")
+                                yield Button("Add model", id="addsectionmodel", classes="widebtn")
                             with Horizontal(classes="toolbar"):
                                 yield Input(placeholder="new name to duplicate this section",
                                             id="dupsectionname")
-                                yield Button("Duplicate section", id="dupsection")
+                                yield Button("Duplicate section", id="dupsection", classes="widebtn")
                         with Vertical(id="rawconfigwrap"):
                             yield Static("", id="rawhint")
                             yield TextArea("", id="rawconfig", show_line_numbers=True)
@@ -961,7 +1022,7 @@ class _Core:
         except Exception:
             return
         screen = self.screen
-        screen.set_class(width >= 110, "wide")
+        screen.set_class(width >= 140, "wide")
         screen.set_class(width < 110, "narrow")
         screen.set_class(width < 76, "tiny")
         screen.set_class(width < 45, "micro")

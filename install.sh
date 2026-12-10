@@ -50,6 +50,9 @@ fi
 if [ ! -x "$DATA_DIR/.venv/bin/python" ]; then
     "$PYTHON" -m venv "$DATA_DIR/.venv"
 fi
+# Drop stale setuptools artifacts so pip cannot reuse out-of-date copies
+# from build/lib (possible after a pull touches source + build together).
+rm -rf "$SRC/build"
 "$DATA_DIR/.venv/bin/python" -m pip install --quiet --upgrade "$SRC"
 
 # --- launcher on PATH ---------------------------------------------------------

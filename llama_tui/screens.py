@@ -37,14 +37,14 @@ class PickerScreen(ModalScreen[str | None]):
     PickerScreen { align: center middle; background: $background 70%; }
     #picker {
         width: 78; max-width: 94%; height: 80%; max-height: 32;
-        border: round $oc-border-active; background: $surface; padding: 1 1;
+        border: solid $oc-border-subtle; background: $panel; padding: 1 2;
     }
-    #picker-title { height: 1; text-style: bold; color: $primary; }
+    #picker-title { height: 1; text-style: bold; color: $foreground; margin-bottom: 1; }
     #picker-sub { height: auto; max-height: 4; color: $oc-muted; margin-bottom: 1; }
     #picker-filter { margin-bottom: 1; }
-    #picker-list { height: 1fr; background: $surface; border: none; }
+    #picker-list { height: 1fr; background: $panel; border: none; }
     #picker-list > .option-list--option { padding: 0 1; }
-    #picker-list > .option-list--option-highlighted { background: $primary 35%; color: $foreground; }
+    #picker-list > .option-list--option-highlighted { background: $primary 25%; color: $foreground; }
     #picker-hint { height: 1; color: $oc-muted; margin-top: 1; }
     """
 
@@ -109,12 +109,12 @@ class ConfirmScreen(ModalScreen[bool]):
     ConfirmScreen { align: center middle; background: $background 60%; }
     #box {
         width: 68; max-width: 92%; height: auto; max-height: 80%;
-        border: round $error; background: $surface; padding: 1 2;
+        border: solid $oc-border-subtle; background: $panel; padding: 1 2;
     }
     #box-title { height: auto; text-style: bold; color: $error; }
-    #box-body { height: auto; margin-top: 1; }
-    #btns { height: auto; align: center middle; margin-top: 1; }
-    #btns Button { margin: 0 1; }
+    #box-body { height: auto; margin-top: 1; color: $foreground; }
+    #btns { height: 3; align: center middle; margin-top: 1; }
+    #btns Button { margin: 0 1; min-width: 16; }
     """
 
     BINDINGS = [
@@ -152,12 +152,13 @@ class PromptScreen(ModalScreen[str | None]):
     PromptScreen { align: center middle; background: $background 60%; }
     #prompt-box {
         width: 66; max-width: 92%; height: auto;
-        border: round $oc-border-active; background: $surface; padding: 1 2;
+        border: solid $oc-border-subtle; background: $panel; padding: 1 2;
     }
-    #prompt-title { height: 1; text-style: bold; color: $primary; }
+    #prompt-title { height: 1; text-style: bold; color: $foreground; }
     #prompt-label { height: auto; color: $oc-muted; margin: 1 0; }
     #prompt-input { margin-bottom: 1; }
-    #prompt-btns { height: auto; align: right middle; }
+    #prompt-btns { height: 3; align: right middle; }
+    #prompt-btns Button { margin-left: 1; min-width: 16; }
     """
 
     BINDINGS = [Binding("escape", "cancel", "cancel", show=False)]
@@ -205,12 +206,13 @@ class RecipePreviewScreen(ModalScreen[dict[str, str] | None]):
     RecipePreviewScreen { align: center middle; background: $background 60%; }
     #recipe-box {
         width: 72; max-width: 94%; height: 80%; max-height: 30;
-        border: round $oc-border-active; background: $surface; padding: 1 2;
+        border: solid $oc-border-subtle; background: $panel; padding: 1 2;
     }
-    #recipe-title { height: 1; text-style: bold; color: $primary; }
+    #recipe-title { height: 1; text-style: bold; color: $foreground; }
     #recipe-note { height: auto; max-height: 5; color: $oc-muted; margin: 1 0; }
-    #recipe-list { height: 1fr; background: $surface; }
-    #recipe-btns { height: auto; align: right middle; margin-top: 1; }
+    #recipe-list { height: 1fr; background: $panel; }
+    #recipe-btns { height: 3; align: right middle; margin-top: 1; }
+    #recipe-btns Button { margin-left: 1; min-width: 16; }
     """
 
     BINDINGS = [Binding("escape", "cancel", "cancel", show=False)]
@@ -256,10 +258,10 @@ class HelpScreen(ModalScreen[None]):
     HelpScreen { align: center middle; background: $background 70%; }
     #help-box {
         width: 82; max-width: 94%; height: 86%; max-height: 40;
-        border: round $oc-border-active; background: $surface; padding: 1 2;
+        border: solid $oc-border-subtle; background: $panel; padding: 1 2;
     }
-    #help-title { height: 1; text-style: bold; color: $primary; }
-    #help-scroll { height: 1fr; margin-top: 1; }
+    #help-title { height: 1; text-style: bold; color: $foreground; }
+    #help-scroll { height: 1fr; margin-top: 1; scrollbar-size-vertical: 0; }
     #help-hint { height: 1; color: $oc-muted; margin-top: 1; }
     """
 
@@ -311,17 +313,19 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
     SettingsScreen { align: center middle; background: $background 70%; }
     #settings-box {
         width: 82; max-width: 94%; height: 90%; max-height: 38;
-        border: round $oc-border-active; background: $surface; padding: 1 2;
+        border: solid $oc-border-subtle; background: $panel; padding: 1 2;
     }
-    #settings-title { height: 1; text-style: bold; color: $primary; }
-    #settings-scroll { height: 1fr; margin-top: 1; }
-    .settings-label { height: 1; color: $oc-muted; margin-top: 1; }
-    .settings-row { height: auto; }
-    .settings-row > Input { width: 1fr; }
-    .settings-row > Select { width: 1fr; }
-    #settings-cfghint { height: auto; color: $oc-muted; }
-    #settings-cmd { height: 4; }
-    #settings-btns { height: auto; align: right middle; margin-top: 1; }
+    #settings-title { height: 1; text-style: bold; color: $foreground; }
+    #settings-scroll { height: 1fr; margin-top: 1; scrollbar-size-vertical: 0; }
+    .settings-label { height: 1; color: $oc-muted; text-style: bold; margin-top: 1; margin-bottom: 1; }
+    .settings-row { height: 3; margin-bottom: 1; }
+    .settings-row > Input { width: 1fr; margin-right: 1; }
+    .settings-row > Select { width: 1fr; margin-right: 1; }
+    .settings-row > Checkbox { margin-left: 1; }
+    #settings-cfghint { height: auto; color: $oc-muted; margin-bottom: 1; }
+    #settings-cmd { height: 4; margin-bottom: 1; }
+    #settings-btns { height: 3; align: right middle; margin-top: 1; }
+    #settings-btns Button { margin-left: 1; min-width: 16; }
     """
 
     BINDINGS = [Binding("escape", "cancel", "cancel", show=False)]
