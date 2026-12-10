@@ -325,6 +325,22 @@ def test_engines():
         assert re.search(py_grep, text), (text, grep_pattern)
     for text in noise:
         assert not re.search(py_grep, text), (text, grep_pattern)
+    # One shared constant feeds both the stop pattern and the pgrep command,
+    # so a change to a constant is reflected in both outputs.
+    from llama_tui.engines import (
+        BASALT_PATTERN,
+        LLAMA_PATTERN,
+        OLLAMA_PATTERN,
+        STRATA_PATTERN,
+    )
+    shared = {"llama": LLAMA_PATTERN, "strata": STRATA_PATTERN,
+              "basalt": BASALT_PATTERN, "ollama": OLLAMA_PATTERN}
+    for engine_id, const in shared.items():
+        assert const, engine_id  # an empty constant would match everything
+        assert ENGINES[engine_id].stop_pattern.startswith(const), engine_id
+        assert const in stop_command(engine_id), engine_id
+        assert const in grep, engine_id
+    assert "-m[[:space:]]+serve[.]server" in grep, grep
     print("engine stop: OK")
 
 

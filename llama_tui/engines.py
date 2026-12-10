@@ -20,6 +20,15 @@ ENGINE_LABELS = {
     "ollama": "Ollama",
 }
 
+# Engine process-name cores shared by the stop patterns and ``pgrep``.
+# The engine token must sit at executable position: start of the command line
+# or after a path separator. Bracketed tokens such as ``[l]lama`` keep the
+# command line from matching the shell that runs it.
+LLAMA_PATTERN = r"(^|/)([l]lama(-server)?)([[:space:]]|$)"
+STRATA_PATTERN = r"(^|/)([s]trata(-[[:alnum:]]+)*)([[:space:]]|$)"
+BASALT_PATTERN = r"(^|/)([b]asalt(-[[:alnum:]]+)*)([[:space:]]|$)"
+OLLAMA_PATTERN = r"(^|/)([o]llama)"
+
 
 @dataclass(frozen=True)
 class Engine:
@@ -41,9 +50,7 @@ ENGINES: dict[str, Engine] = {
     "llama": Engine(
         id="llama",
         label="llama.cpp",
-        stop_pattern=(
-            r"(^|/)([l]lama(-server)?)([[:space:]]|$)"
-            r"|[l]lama[.]cpp.*[s]erve"),
+        stop_pattern=LLAMA_PATTERN + r"|[l]lama[.]cpp.*[s]erve",
         uses_ini=True,
         config_label="models.ini",
         sse_path="/models/sse",
@@ -63,9 +70,7 @@ ENGINES: dict[str, Engine] = {
     "strata": Engine(
         id="strata",
         label="Strata",
-        stop_pattern=(
-            r"(^|/)([s]trata(-[[:alnum:]]+)*)([[:space:]]|$)"
-            r"|[s]erve[.]server.*--engine[[:space:]]+[s]trata"),
+        stop_pattern=STRATA_PATTERN + r"|[s]erve[.]server.*--engine[[:space:]]+[s]trata",
         uses_ini=False,
         config_label="config JSON",
         sse_path="",
@@ -85,9 +90,7 @@ ENGINES: dict[str, Engine] = {
     "basalt": Engine(
         id="basalt",
         label="Basalt",
-        stop_pattern=(
-            r"(^|/)([b]asalt(-[[:alnum:]]+)*)([[:space:]]|$)"
-            r"|[s]erve[.]server.*[b]asalt"),
+        stop_pattern=BASALT_PATTERN + r"|[s]erve[.]server.*[b]asalt",
         uses_ini=False,
         config_label="config JSON",
         sse_path="",
@@ -107,8 +110,7 @@ ENGINES: dict[str, Engine] = {
     "ollama": Engine(
         id="ollama",
         label="Ollama",
-        stop_pattern=(
-            r"(^|/)([o]llama)[[:space:]]+[s]erve([[:space:]]|$)"),
+        stop_pattern=OLLAMA_PATTERN + r"[[:space:]]+[s]erve([[:space:]]|$)",
         uses_ini=False,
         config_label="server-managed models",
         sse_path="",
@@ -440,11 +442,11 @@ def process_grep_command() -> str:
     or after a path separator. A trailing space or end-of-line keeps log tails
     such as ``llama-serve.log`` and editor arguments out of the result.
     """
-    pattern = (
-        r"(^|/)([l]lama(-server)?)([[:space:]]|$)"
-        r"|(^|/)([s]trata(-[[:alnum:]]+)*)([[:space:]]|$)"
-        r"|(^|/)([b]asalt(-[[:alnum:]]+)*)([[:space:]]|$)"
-        r"|(^|/)([o]llama)([[:space:]]|$)"
-        r"|-m[[:space:]]+serve[.]server"
-    )
+    pattern = "|".join((
+        LLAMA_PATTERN,
+        STRATA_PATTERN,
+        BASALT_PATTERN,
+        OLLAMA_PATTERN + r"([[:space:]]|$)",
+        r"-m[[:space:]]+serve[.]server",
+    ))
     return f"pgrep -af {shlex.quote(pattern)} | head -5"
