@@ -4,6 +4,17 @@ from __future__ import annotations
 
 from llama_themes import THEMES, THEME_NAMES
 
+from .agent import (
+    OpenCodeClient,
+    find_opencode_bin,
+    format_event_line,
+    model_select_value,
+    parse_model_select,
+    parse_service_url,
+    password_for_url,
+    service_password,
+    transcript_from_messages,
+)
 from .app import LlamaTUI, main
 from .config import load_config, merged_config, save_config
 from .constants import *  # noqa: F401,F403
@@ -39,6 +50,7 @@ from .opencode import (
 from .screens import (
     ConfirmScreen,
     HelpScreen,
+    PermissionScreen,
     PickerScreen,
     PromptScreen,
     RecipePreviewScreen,
@@ -50,7 +62,10 @@ __all__ = [
     "default_opencode_config", "opencode_endpoint_key", "opencode_provider_id",
     "OPENCODE_DEFAULT_PROVIDER", "OPENCODE_PACKAGE", "OPENCODE_SCHEMA",
     "PickerScreen", "ConfirmScreen", "PromptScreen", "RecipePreviewScreen",
-    "HelpScreen", "SettingsScreen", "THEMES", "THEME_NAMES",
+    "HelpScreen", "SettingsScreen", "PermissionScreen", "THEMES", "THEME_NAMES",
+    "OpenCodeClient", "find_opencode_bin", "format_event_line",
+    "parse_model_select", "parse_service_url", "transcript_from_messages",
+    "model_select_value", "password_for_url", "service_password",
     "load_config", "save_config", "merged_config",
     "AUTO_ENGINE", "ENGINE_IDS", "ENGINE_LABELS", "ENGINES", "Engine",
     "engine_from_processes", "load_requests", "model_state", "parse_models",

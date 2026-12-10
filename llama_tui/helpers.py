@@ -83,6 +83,16 @@ def looks_non_chat(path: str) -> bool:
     return any(hint in name for hint in NON_CHAT_NAME_HINTS)
 
 
+def strip_userinfo(url: str) -> str:
+    """URL without embedded credentials (user:pass@host) — pwds belong in auth, not settings."""
+    parts = urlsplit(normalize_url(url))
+    if not parts.hostname:
+        return parts.geturl()
+    host = f"[{parts.hostname}]" if ":" in parts.hostname else parts.hostname
+    netloc = host + (f":{parts.port}" if parts.port else "")
+    return parts._replace(netloc=netloc).geturl()
+
+
 def normalize_url(url: str) -> str:
     url = (url or "").strip().rstrip("/")
     if url and "://" not in url:

@@ -32,6 +32,8 @@ DEFAULTS: dict[str, Any] = {
     "opencode_config": "",
     "opencode_provider": "llamacpp",
     "opencode_auto_sync": True,
+    "opencode_server_url": "",
+    "opencode_dir": "",
     "engine": "auto",
     "active_server": "",
     "servers": [],

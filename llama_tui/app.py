@@ -33,6 +33,7 @@ from textual.widgets import (
 from rich.markup import escape
 
 from llama_themes import THEMES
+from .agent import AgentMixin
 from .backend import BackendMixin
 from .config import (
     ENGINE_CONFIG_FIELDS,
@@ -367,6 +368,16 @@ class _Core:
     }
     #test-btns { height: 3; }
 
+    /* ---- agent ---------------------------------------------------------- */
+    #agentmeta { height: auto; min-height: 1; color: $oc-muted; margin-bottom: 1; }
+    #agentlog {
+        height: 1fr; min-height: 4;
+        background: $surface; border: none; padding: 0 1; margin-bottom: 1;
+    }
+    #agentprompt { height: 4; background: $surface; border: none; margin-bottom: 1; }
+    #agent-btns { height: 3; }
+    #agent-btns > Button { min-width: 16; }
+
     /* ---- footer / status --------------------------------------------- */
     #statusbar {
         height: 1;
@@ -422,6 +433,7 @@ class _Core:
     Screen.micro #status-summary { display: none; }
     Screen.micro .split { min-height: 3; }
     Screen.tiny #testprompt { height: 3; }
+    Screen.tiny #agentprompt { height: 2; }
     Screen.tiny .kvrow > Button.pick { display: none; }
     Screen.tiny .kvrow > Label { width: 11; }
 
@@ -459,7 +471,7 @@ class _Core:
         Binding("3", "tab_install", "install", show=False),
         Binding("4", "tab_config", "config", show=False),
         Binding("5", "tab_test", "test", show=False),
-        Binding("6", "tab_settings", "settings", show=False),
+        Binding("6", "tab_agent", "agent", show=False),
     ]
 
     def __init__(self) -> None:
@@ -479,6 +491,19 @@ class _Core:
         self.opencode_config = self.cfg.get("opencode_config", "")
         self.opencode_provider = self.cfg.get("opencode_provider", OPENCODE_DEFAULT_PROVIDER)
         self.opencode_auto_sync = bool(self.cfg.get("opencode_auto_sync", True))
+        self.opencode_server_url = self.cfg.get("opencode_server_url", "")
+        self.opencode_dir = self.cfg.get("opencode_dir", "")
+        self._agent_client = None
+        self._agent_proc = None
+        self._agent_url = ""
+        self._agent_session_id = ""
+        self._agent_transcript = ""
+        self._agent_stream_buf = ""
+        self._agent_sessions: list[dict] = []
+        self._agent_session_ids: list[str] = []
+        self._agent_agents: list[dict] = []
+        self._agent_models: list[dict] = []
+        self._agent_perm_queue = None
         self.configured_engine = str(self.cfg.get("engine") or AUTO_ENGINE)
         if self.configured_engine not in ENGINE_IDS:
             self.configured_engine = AUTO_ENGINE
@@ -581,6 +606,8 @@ class _Core:
         self.opencode_config = self.cfg.get("opencode_config", "")
         self.opencode_provider = self.cfg.get("opencode_provider", OPENCODE_DEFAULT_PROVIDER)
         self.opencode_auto_sync = bool(self.cfg.get("opencode_auto_sync", True))
+        self.opencode_server_url = self.cfg.get("opencode_server_url", "")
+        self.opencode_dir = self.cfg.get("opencode_dir", "")
         self.active_server = self.cfg.get("active_server", "")
         self.configured_engine = str(self.cfg.get("engine") or AUTO_ENGINE)
         if self.configured_engine not in ENGINE_IDS:
@@ -634,6 +661,8 @@ class _Core:
             opencode_config=self.opencode_config,
             opencode_provider=self.opencode_provider,
             opencode_auto_sync=self.opencode_auto_sync,
+            opencode_server_url=self.opencode_server_url,
+            opencode_dir=self.opencode_dir,
             engine=self.configured_engine,
             active_server=self.active_server,
         )
@@ -802,6 +831,15 @@ class _Core:
         yield SystemCommand("Sync models to OpenCode",
                             "Add missing models.ini presets to opencode.jsonc",
                             self.sync_opencode_models)
+        yield SystemCommand("Connect OpenCode agent",
+                            "Attach to the harness service and load sessions",
+                            self.agent_connect)
+        yield SystemCommand("New agent session",
+                            "Start a harness session in the workspace dir",
+                            self.agent_new_session)
+        yield SystemCommand("Interrupt agent run",
+                            "Stop the current harness execution",
+                            self.agent_interrupt)
         yield SystemCommand("Reload HuggingFace list", "Re-run the download search",
                             self.hf_search)
         yield SystemCommand("Show logs", "Jump to the router log",
@@ -817,6 +855,7 @@ class _Core:
             yield Static("llama-tui", id="brand")
             yield Static("● backend", id="connchip", classes="chip")
             yield Static("● ssh", id="sshchip", classes="chip")
+            yield Static("● agent", id="agentchip", classes="chip")
             yield Static("", id="clock", classes="chip")
         with Horizontal(id="body"):
             with VerticalScroll(id="sidebar"):
@@ -986,6 +1025,28 @@ class _Core:
                             yield Button("Clear", id="testclear")
                         yield Static("", id="testmeta")
                         yield Static("", id="testresult", markup=False)
+                with TabPane("agent", id="tab-agent"):
+                    with Horizontal(classes="toolbar"):
+                        yield Select([], id="agentsession", prompt="session",
+                                     classes="grow")
+                        yield Button("New", id="agentnew")
+                        yield Button("Connect", id="agentconnect", variant="primary")
+                        yield Button("Interrupt", id="agentstop", variant="error")
+                    with Horizontal(classes="toolbar"):
+                        yield Input(value=self.opencode_dir or str(Path.cwd()),
+                                    placeholder="workspace dir", id="agentdir")
+                        yield Select([], id="agentagent", prompt="agent")
+                        yield Select([("(server default)", "")], id="agentmodel",
+                                     prompt="model", classes="grow", allow_blank=False)
+                    yield Static("not connected — press Connect", id="agentmeta",
+                                 markup=False)
+                    yield TextArea("", id="agentlog", read_only=True,
+                                   show_line_numbers=False)
+                    yield TextArea("", id="agentprompt")
+                    with Horizontal(id="agent-btns", classes="toolbar"):
+                        yield Button("Send", id="agentsend", variant="primary")
+                        yield Static("[dim]harness runs locally; inference via your "
+                                     "opencode providers[/dim]")
         yield Static("ready", id="statusbar")
         yield Footer()
 
@@ -1010,6 +1071,9 @@ class _Core:
 
     def on_unmount(self) -> None:
         self._closing = True
+        shutdown = getattr(self, "_agent_shutdown", None)
+        if shutdown is not None:
+            shutdown()
 
     def on_resize(self, event) -> None:
         self._apply_responsive(event.size.width, event.size.height)
@@ -1054,6 +1118,11 @@ class _Core:
                 ssh.update("[green]●[/green] ssh ok")
             else:
                 ssh.update("[red]●[/red] ssh")
+            agent = self.query_one("#agentchip", Static)
+            if getattr(self, "_agent_client", None) is not None:
+                agent.update("[green]●[/green] agent")
+            else:
+                agent.update("[red]●[/red] agent")
         except Exception:
             pass
 
@@ -1110,8 +1179,8 @@ class _Core:
     def action_tab_test(self) -> None:
         self.query_one("#mainpane", TabbedContent).active = "tab-test"
 
-    def action_tab_settings(self) -> None:
-        self.action_settings()
+    def action_tab_agent(self) -> None:
+        self.query_one("#mainpane", TabbedContent).active = "tab-agent"
 
     # ---------------- ssh plumbing ----------------
 
@@ -1225,6 +1294,10 @@ class _Core:
             "testbtn": self.send_test,
             "testclear": self.clear_test,
             "testcancel": self.cancel_test,
+            "agentconnect": self.agent_connect,
+            "agentnew": self.agent_new_session,
+            "agentstop": self.agent_interrupt,
+            "agentsend": self.agent_send,
         }
         handler = routes.get(bid)
         if handler:
@@ -1281,6 +1354,10 @@ class _Core:
             self.duplicate_section()
         elif iid == "logfilter":
             self._render_logs()
+        elif iid == "agentdir":
+            self.opencode_dir = event.value.strip()
+            self._persist()
+            self._set_status(f"agent workspace: {self._agent_dir()}")
 
     def on_select_changed(self, event: Select.Changed) -> None:
         iid = event.select.id or ""
@@ -1318,6 +1395,9 @@ class _Core:
             self._persist()
         elif iid == "testmodel":
             pass
+        elif iid == "agentsession" and select_value(event.select) \
+                and not getattr(self, "_agent_loading_select", False):
+            self.agent_load_session(select_value(event.select))
 
     def on_checkbox_changed(self, event: Checkbox.Changed) -> None:
         iid = event.checkbox.id or ""
@@ -1474,8 +1554,12 @@ class _Core:
 
 
 class LlamaTUI(_Core, BackendMixin, DownloadMixin, ConfigEditorMixin,
-               SettingsTestMixin, App):
+               SettingsTestMixin, AgentMixin, App):
     """The llama.cpp router manager."""
+
+    # Textual only merges BINDINGS from DOMNode bases; _Core is a plain
+    # mixin, so mirror its bindings here or every custom key goes dead.
+    BINDINGS = _Core.BINDINGS
 
 
 def main() -> None:

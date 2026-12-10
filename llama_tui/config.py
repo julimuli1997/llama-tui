@@ -9,6 +9,7 @@ import shutil
 import time
 
 from llama_themes import THEMES
+from .helpers import strip_userinfo
 from .constants import CONFIG_PATH, DEFAULTS, HF_LIMITS, HF_SORTS
 from .engines import AUTO_ENGINE, ENGINE_IDS, ENGINE_LABELS
 
@@ -365,6 +366,9 @@ def merged_config() -> dict:
         cfg["ssh_port"] = 22
     cfg["opencode_provider"] = str(cfg.get("opencode_provider") or "llamacpp").strip() or "llamacpp"
     cfg["opencode_config"] = str(cfg.get("opencode_config") or "").strip()
+    cfg["opencode_server_url"] = strip_userinfo(
+        str(cfg.get("opencode_server_url") or "").strip())
+    cfg["opencode_dir"] = str(cfg.get("opencode_dir") or "").strip()
     auto_sync = cfg.get("opencode_auto_sync", True)
     if isinstance(auto_sync, str):
         auto_sync = auto_sync.strip().lower() not in ("", "0", "false", "no", "off")

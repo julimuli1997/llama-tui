@@ -1,8 +1,10 @@
 # llama-tui
 
 Terminal UI for managing a remote llama.cpp router (`llama serve` in router
-mode), styled after the opencode TUI. No chatting — that stays in opencode.
-This is for downloads, config, and keeping the backend healthy.
+mode), styled after the opencode TUI. This is for downloads, config, and
+keeping the backend healthy. The **agent** tab can also drive the OpenCode
+harness as a local sidecar (see below) — chatting itself still runs in
+OpenCode, not here.
 
 Backend: `https://your-host.tailnet.ts.net` (llama serve, router mode,
 models.ini presets). Management over SSH (`user@your-host.tailnet.ts.net`).
@@ -171,6 +173,26 @@ opencode agents currently using the backend.** Asks for confirmation first.
 sanity-check settings (shows elapsed time and tok/s). Select max tokens and
 temperature, stop mid-stream, or clear the result. Not a chat.
 
+**agent tab** — the OpenCode harness, embedded as a sidecar. **Connect**
+attaches to, in order: the URL in settings (`opencode_server_url`), the
+shared OpenCode background service (`opencode service status`), or a freshly
+spawned `opencode serve` on a loopback port with a generated password
+(terminated when llama-tui exits). Pick a session or press **New** to start
+one in the workspace dir (agent + model apply to new sessions), type a
+prompt, and watch streamed text and tool calls. Permission requests from
+the harness pop up in a modal: `o` allow once, `r`/esc reject, or the
+**Allow always** button. **Interrupt** stops the current run. The harness executes tools
+(file edits, shell) **on this machine** in the workspace dir; inference goes
+through your OpenCode providers — usually the llama.cpp backend synced
+above, so model tool-calling quality still decides how well this works.
+Settings: `opencode_server_url` (empty = auto) and `opencode_dir` (empty =
+current dir). Only the `opencode` CLI must exist locally (`~/.opencode/bin`
+is also probed); a configured non-loopback server URL needs
+`OPENCODE_SERVER_PASSWORD` in the environment (sent only over https or
+loopback). On Windows the spawned-serve path needs a real `opencode.exe`
+in `PATH` — `.cmd` shims cannot be spawned, so use the shared service or
+a configured URL there.
+
 ## Themes
 
 All 33 OpenCode TUI palettes are embedded (dark + light variants) in
@@ -204,14 +226,14 @@ without hunting for a button. Press `?` for the key list.
 | Ctrl+B | show/hide sidebar |
 | Ctrl+, | settings (backend, token, SSH, paths, theme) |
 | ? | help |
-| 1–5 | status / download / install / config / test |
+| 1–6 | status / download / install / config / test / agent |
 | Ctrl+Q | quit |
 
 ## Files
 
 | Path | Purpose |
 |---|---|
-| `~/llama-tui/llama_tui/` | the app package (app, screens, config editor, downloads, sync) |
+| `~/llama-tui/llama_tui/` | the app package (app, screens, config editor, downloads, sync, agent sidecar) |
 | `~/llama-tui/llama_themes.py` | OpenCode palettes |
 | `~/llama-tui/llama-tui` | launcher (no install) |
 | `pyproject.toml` | packaging + `llama-tui` console command |
@@ -220,7 +242,7 @@ without hunting for a button. Press `?` for the key list.
 | `uninstall.sh` | macOS/Linux uninstaller |
 | `build_exe.ps1` | Windows `llama-tui.exe` build |
 | `uninstall.ps1` | Windows uninstaller |
-| `~/.config/llama-tui/settings.json` | backend URL/token, ssh user/host/port, paths, opencode sync, theme, test defaults |
+| `~/.config/llama-tui/settings.json` | backend URL/token, ssh user/host/port, paths, opencode sync + agent server/dir, theme, test defaults |
 | `~/.config/opencode/opencode.jsonc` | local provider models synced by **Save** / **Sync OpenCode** |
 | `~/llama-tui/smoke_test.py` | headless parser, theme, resize, picker tests |
 | `~/llama-tui/live_test.py` | read-only test against the real backend + ssh |
@@ -233,6 +255,8 @@ Remote side effects:
 Local side effects:
 - `~/.config/opencode/opencode.jsonc` (only on Save with auto-sync on, or
   **Sync OpenCode**; backup written first)
+- agent tab: a spawned `opencode serve` process (loopback only, killed on
+  exit) and harness sessions/tool actions in the chosen workspace dir
 
 ## Tests
 

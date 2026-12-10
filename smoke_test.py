@@ -1720,7 +1720,10 @@ async def test_boot():
                     "#files-table", "#dlbar", "#sectionselect", "#keys",
                     "#newkey", "#newsection", "#testmodel", "#testprompt", "#statusbar",
                     "#quantfilter", "#insttype", "#recipe", "#loadmodel", "#unloadmodel",
-                    "#testmaxtokens", "#testtemp", "#teststream"):
+                    "#testmaxtokens", "#testtemp", "#teststream",
+                    "#agentsession", "#agentconnect", "#agentnew", "#agentstop",
+                    "#agentdir", "#agentagent", "#agentmodel", "#agentlog",
+                    "#agentprompt", "#agentsend", "#agentmeta", "#agentchip"):
             app.query_one(wid)
         # no backend reachable in CI: app must survive, status shows failure or connects
         for _ in range(30):
@@ -2309,6 +2312,189 @@ def test_download_planning():
     print("download planning: OK")
 
 
+def test_agent():
+    import base64
+
+    import httpx
+
+    from llama_tui import (
+        OpenCodeClient,
+        format_event_line,
+        model_select_value,
+        parse_model_select,
+        parse_service_url,
+        transcript_from_messages,
+    )
+
+    assert parse_service_url("http://127.0.0.1:49374\n") == "http://127.0.0.1:49374"
+    assert parse_service_url("no url here") == ""
+    value = model_select_value({"providerID": "llamacpp", "id": "qwen/x.gguf"})
+    assert parse_model_select(value) == {"id": "qwen/x.gguf", "providerID": "llamacpp"}
+    assert parse_model_select("(server default)") is None
+
+    transcript = transcript_from_messages([
+        {"type": "user", "text": "run ls"},
+        {"type": "assistant", "content": [
+            {"type": "reasoning", "text": "thinking"},
+            {"type": "text", "text": "one moment"},
+            {"type": "tool", "name": "bash", "state": {
+                "status": "completed", "input": {"command": "ls"},
+                "content": [{"type": "text", "text": "a.txt"}]}},
+            {"type": "tool", "name": "bad", "state": {
+                "status": "error", "input": {},
+                "error": {"message": "nope"}}},
+        ]},
+        {"type": "idle", "outcome": "succeeded"},
+    ])
+    assert "you:\nrun ls" in transcript
+    assert "one moment" in transcript
+    assert "bash (completed)" in transcript and "a.txt" in transcript
+    assert "bad (error)" in transcript and "nope" in transcript
+
+    assert format_event_line({"type": "session.tool.failed", "data": {
+        "error": {"message": "boom"}}}) == "✗ boom"
+    assert format_event_line({"type": "server.connected", "data": {}}) == ""
+
+    calls = []
+
+    def handler(request):
+        calls.append(request)
+        path = request.url.path
+        if path == "/api/session" and request.method == "POST":
+            return httpx.Response(200, json={"data": {"id": "ses_1"}})
+        if path.endswith("/prompt"):
+            return httpx.Response(200, json={"data": {"id": "msg_1"}})
+        if path.endswith("/permission/perm_1/reply"):
+            return httpx.Response(204)
+        if path.endswith("/interrupt"):
+            return httpx.Response(200, json={})
+        if path == "/api/info":
+            return httpx.Response(401, json={
+                "_tag": "UnauthorizedError", "message": "Authentication required"})
+        return httpx.Response(200, json={"data": []})
+
+    async def run_client():
+        client = OpenCodeClient(
+            "http://127.0.0.1:9", transport=httpx.MockTransport(handler),
+            password="secretpw")
+        session = await client.create_session(
+            "/work", "build", {"id": "m1", "providerID": "llamacpp"})
+        assert session == {"id": "ses_1"}, session
+        await client.prompt("ses_1", "hello")
+        await client.reply_permission("ses_1", "perm_1", "once")
+        await client.interrupt("ses_1")
+        try:
+            await client.info()
+        except RuntimeError as exc:
+            assert "Authentication required" in str(exc), exc
+        else:
+            raise AssertionError("401 must raise")
+
+    asyncio.run(run_client())
+    auth = "Basic " + base64.b64encode(b"opencode:secretpw").decode()
+    assert all(c.headers.get("authorization") == auth for c in calls), calls
+    create = json.loads(calls[0].content)
+    assert create["location"] == {"directory": "/work"}, create
+    assert create["agent"] == "build"
+    assert create["model"] == {"id": "m1", "providerID": "llamacpp"}
+    assert json.loads(calls[1].content) == {"text": "hello"}
+    assert calls[2].url.path == "/api/session/ses_1/permission/perm_1/reply"
+    assert json.loads(calls[2].content) == {"decision": "once"}
+    print("agent: OK")
+
+
+@patch("llama_tui.app.save_config", new=lambda cfg: True)
+async def test_agent_pilot():
+    import httpx
+
+    from llama_tui import OpenCodeClient
+
+    prompted = []
+    session_rows = [{"id": "ses_1", "title": "First session"}]
+
+    def handler(request):
+        path = request.url.path
+        if path == "/api/info":
+            return httpx.Response(200, json={
+                "version": "test", "urls": ["http://127.0.0.1:9"]})
+        if path == "/api/event":
+            return httpx.Response(
+                200, content='data: {"type": "server.connected", "data": {}}\n\n')
+        if path == "/api/session" and request.method == "POST":
+            session_rows.append({"id": "ses_2", "title": "llama-tui session"})
+            return httpx.Response(200, json={"data": {"id": "ses_2"}})
+        if path == "/api/session" and request.method == "GET":
+            return httpx.Response(200, json={"data": list(session_rows)})
+        if path == "/api/agent":
+            return httpx.Response(200, json={"data": [
+                {"id": "build", "name": "Build", "hidden": False},
+                {"id": "compaction", "name": "Compaction", "hidden": True}]})
+        if path == "/api/model":
+            return httpx.Response(200, json={"data": [
+                {"id": "m1", "modelID": "m1", "providerID": "llamacpp",
+                 "name": "Model One"}]})
+        if path.endswith("/message"):
+            return httpx.Response(200, json={"data": [
+                {"type": "user", "text": "earlier question"},
+                {"type": "assistant", "content": [
+                    {"type": "text", "text": "earlier answer"}]}]})
+        if path.endswith("/prompt"):
+            prompted.append(json.loads(request.content))
+            return httpx.Response(200, json={"data": {"id": "msg_2"}})
+        return httpx.Response(404, json={"message": "nope"})
+
+    app = LlamaTUI()
+    app._agent_client = OpenCodeClient(
+        "http://127.0.0.1:9", transport=httpx.MockTransport(handler))
+    async with app.run_test(size=(140, 45)) as pilot:
+        app._agent_refresh_lists()
+        for _ in range(40):
+            await pilot.pause(0.1)
+            if "earlier answer" in app.query_one("#agentlog", TextArea).text:
+                break
+        log = app.query_one("#agentlog", TextArea).text
+        assert "earlier question" in log and "earlier answer" in log, log
+        assert app._agent_current_session() == "ses_1"
+        app.query_one("#agentprompt", TextArea).text = "next please"
+        app.agent_send()
+        for _ in range(40):
+            await pilot.pause(0.1)
+            if prompted:
+                break
+        assert prompted == [{"text": "next please"}], prompted
+        assert "you:\nnext please" in app.query_one("#agentlog", TextArea).text
+        # interrupt with no mock route still surfaces instead of crashing
+        app.agent_interrupt()
+        await pilot.pause(0.3)
+
+        # tab key + full connect/new-session flow through the @work boundary
+        await pilot.press("6")
+        await pilot.pause(0.3)
+        assert app.query_one("#mainpane").active == "tab-agent"
+        import llama_tui.agent as agent_module
+
+        def factory(url, password=""):
+            return OpenCodeClient(
+                url, transport=httpx.MockTransport(handler), password=password)
+
+        app.opencode_server_url = "http://127.0.0.1:9"
+        with patch("llama_tui.agent.OpenCodeClient", factory):
+            app.agent_connect()
+            for _ in range(60):
+                await pilot.pause(0.1)
+                if "earlier answer" in app.query_one("#agentlog", TextArea).text:
+                    break
+            assert app._agent_client is not None
+            assert app._agent_current_session() == "ses_1"
+            app.agent_new_session()
+            for _ in range(60):
+                await pilot.pause(0.1)
+                if app._agent_current_session() == "ses_2":
+                    break
+            assert app._agent_current_session() == "ses_2"
+        print("agent pilot: OK")
+
+
 if __name__ == "__main__":
     test_parser()
     test_opencode_sync()
@@ -2344,5 +2530,7 @@ if __name__ == "__main__":
     test_auto_sync_triggers()
     test_sse_events()
     test_download_planning()
+    test_agent()
     asyncio.run(test_boot())
+    asyncio.run(test_agent_pilot())
     print("SMOKE PASS")

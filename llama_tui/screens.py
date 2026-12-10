@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 from typing import Any, Iterable
 
 from rich.markup import escape
@@ -147,6 +148,79 @@ class ConfirmScreen(ModalScreen[bool]):
         self.dismiss(False)
 
 
+class PermissionScreen(ModalScreen[str | None]):
+    """One harness permission request: allow once / always / reject."""
+
+    DEFAULT_CSS = """
+    PermissionScreen { align: center middle; background: $background 60%; }
+    #perm-box {
+        width: 72; max-width: 94%; height: auto; max-height: 80%;
+        border: solid $oc-border-active; background: $panel; padding: 1 2;
+    }
+    #perm-title { height: 1; text-style: bold; color: $warning; }
+    #perm-body { height: auto; max-height: 12; margin-top: 1; color: $foreground; }
+    #perm-btns { height: 3; align: center middle; margin-top: 1; }
+    #perm-btns Button { margin: 0 1; min-width: 16; }
+    """
+
+    BINDINGS = [
+        Binding("escape", "reject", "reject", show=False),
+        Binding("o", "decide_once", "allow once", show=False),
+        # No single-key "always": a persistent grant needs a deliberate
+        # button press, not one stray keystroke.
+        Binding("r", "reject", "reject", show=False),
+    ]
+
+    def __init__(self, request: dict[str, Any]) -> None:
+        super().__init__()
+        self._request = request if isinstance(request, dict) else {}
+
+    def _body(self) -> str:
+        req = self._request
+        lines = [f"action: {req.get('action') or '(unknown)'}"]
+        resources = req.get("resources") or []
+        if resources:
+            lines.append("resources:")
+            lines.extend(f"  {r}" for r in resources)
+        save = req.get("save") or []
+        if save:
+            lines.append("“always” will also allow:")
+            lines.extend(f"  {s}" for s in save)
+        metadata = req.get("metadata")
+        if isinstance(metadata, dict) and metadata:
+            try:
+                lines.append(f"input: {json.dumps(metadata, ensure_ascii=False)[:300]}")
+            except (TypeError, ValueError):
+                pass
+        message = str(req.get("message") or "").strip()
+        if message:
+            lines.append(message)
+        lines.append("")
+        lines.append("o = allow once · r / esc = reject · always via button")
+        return "\n".join(lines)
+
+    def compose(self) -> ComposeResult:
+        with Vertical(id="perm-box"):
+            yield Label("permission requested", id="perm-title")
+            yield Static(self._body(), id="perm-body", markup=False)
+            with Horizontal(id="perm-btns"):
+                yield Button("Allow once", id="perm-once", variant="success")
+                yield Button("Allow always", id="perm-always", variant="primary")
+                yield Button("Reject", id="perm-reject", variant="error")
+
+    def on_button_pressed(self, event: Button.Pressed) -> None:
+        self.dismiss({
+            "perm-once": "once",
+            "perm-always": "always",
+        }.get(event.button.id or "", "reject"))
+
+    def action_decide_once(self) -> None:
+        self.dismiss("once")
+
+    def action_reject(self) -> None:
+        self.dismiss("reject")
+
+
 class PromptScreen(ModalScreen[str | None]):
     DEFAULT_CSS = """
     PromptScreen { align: center middle; background: $background 60%; }
@@ -276,8 +350,15 @@ class HelpScreen(ModalScreen[None]):
   ctrl+b        show/hide sidebar
   ctrl+,        settings (backend, ssh, paths, theme)
   ?             this help
-  1–6           jump to status/download/install/config/test/settings tab
+  1–6           jump to status/download/install/config/test/agent tab
   ctrl+q        quit
+
+[b]agent tab[/b]
+  Connect       attach to the opencode harness (shared service, spawned
+                `opencode serve`, or the URL in settings)
+  New           start a session in the workspace dir (agent/model apply
+                to new sessions only)
+  permission    o = allow once · r = reject · always via button
 
 [b]tables[/b]
   arrows / enter  move and select rows
@@ -432,6 +513,11 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
                     yield Checkbox("sync models on Save",
                                    value=bool(cfg.get("opencode_auto_sync", True)),
                                    id="set-ocsync")
+                with Horizontal(classes="settings-row"):
+                    yield Input(cfg.get("opencode_server_url", ""), id="set-ocserver",
+                                placeholder="agent server URL (empty = auto)")
+                    yield Input(cfg.get("opencode_dir", ""), id="set-ocdir",
+                                placeholder="agent workspace dir (empty = cwd)")
                 yield Label("router restart command", classes="settings-label")
                 yield TextArea(slot.get("router_cmd", ""), id="settings-cmd")
                 yield Label("appearance", classes="settings-label")
@@ -504,6 +590,9 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
                 self.query_one("#set-ocprovider", Input).value.strip()
                 or OPENCODE_DEFAULT_PROVIDER),
             "opencode_auto_sync": bool(self.query_one("#set-ocsync", Checkbox).value),
+            "opencode_server_url": normalize_url(
+                self.query_one("#set-ocserver", Input).value.strip()),
+            "opencode_dir": self.query_one("#set-ocdir", Input).value.strip(),
             "theme": select_value(self.query_one("#set-theme", Select)) or "opencode",
             "theme_mode": select_value(self.query_one("#set-mode", Select)) or "dark",
         }
