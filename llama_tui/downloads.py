@@ -624,6 +624,12 @@ class DownloadMixin:
 
     # ---------------- install features ----------------
 
+    @staticmethod
+    def _sibling_find_command(models_dir: str, stem: str) -> str:
+        """Shell command listing sibling files; the stem glob is quoted."""
+        return (f"find {shlex.quote(models_dir)} -maxdepth 3 "
+                f"-iname {shlex.quote('*' + stem + '*')} 2>/dev/null | head -20")
+
     @work(exclusive=True, group="inst")
     async def inst_features(self) -> None:
         if not self.is_ini_engine():
@@ -651,8 +657,8 @@ class DownloadMixin:
         script = (
             "for p in " + " ".join(shlex.quote(kvs[k]) for k in keys)
             + "; do if test -e \"$p\"; then stat -c %s \"$p\"; else echo MISSING; fi; done;"
-            + f" echo ---SIBLINGS---; find {shlex.quote(self.models_dir)} -maxdepth 3 "
-              f"-iname '*{stem}*' 2>/dev/null | head -20"
+            + " echo ---SIBLINGS---; "
+            + self._sibling_find_command(self.models_dir, stem)
         )
         rc, out, err = await self._ssh(script, timeout=30)
         if rc != 0:
