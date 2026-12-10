@@ -2038,6 +2038,22 @@ def test_install_repo_check():
     print("install repo check: OK")
 
 
+def test_find_injection():
+    """Sibling find glob is shell-quoted; a stem quote cannot inject."""
+    import shlex
+    from llama_tui.downloads import DownloadMixin
+
+    stem = "a'$(id).gguf"
+    cmd = DownloadMixin._sibling_find_command("/models", stem)
+    quoted = shlex.quote("*" + stem + "*")
+    assert f"-iname {quoted} 2>/dev/null" in cmd, cmd
+    tokens = shlex.split(cmd)
+    assert tokens[tokens.index("-iname") + 1] == "*" + stem + "*", tokens
+    assert "'*a'$(id).gguf*'" not in cmd, cmd
+    assert "'$(id)'" not in cmd, cmd
+    print("find injection: OK")
+
+
 def test_config_permissions():
     """Settings must be written 0600 and loose modes tightened on load."""
     from unittest.mock import patch
@@ -2067,6 +2083,7 @@ if __name__ == "__main__":
     test_config_corruption()
     test_download_single_flight()
     test_install_repo_check()
+    test_find_injection()
     test_config_permissions()
     test_startup_detection()
     test_model_state_failure()
