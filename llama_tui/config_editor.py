@@ -114,6 +114,25 @@ class ConfigEditorMixin:
     @work(exclusive=True, group="ini")
     async def load_ini(self) -> None:
         session = getattr(self, "_session", 0)
+        if not str(self.ini_path or "").strip():
+            self.ini = IniDoc()
+            self.ini_text = ""
+            self._strata_config_text = ""
+            self._strata_config_path = ""
+            try:
+                area = self.query_one("#rawconfig", TextArea)
+            except Exception:
+                area = None
+            if area is not None:
+                try:
+                    area.load_text("")
+                except Exception:
+                    pass
+            self._dirty = False
+            self._update_config_label()
+            self._apply_engine_ui()
+            self._set_status("no config file configured for this engine")
+            return
         rc, out, err = await self._ssh(f"cat {shlex.quote(self.ini_path)}")
         if session != getattr(self, "_session", 0):
             return

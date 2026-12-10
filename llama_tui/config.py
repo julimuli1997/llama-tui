@@ -15,6 +15,17 @@ SERVER_FIELDS = ("engine", "backend_url", "backend_token", "ssh_user", "ssh_host
                  "opencode_provider")
 SERVER_ENGINES = (AUTO_ENGINE,) + ENGINE_IDS
 
+# Per-engine remote paths and commands, stored inside each server profile.
+ENGINE_CONFIG_FIELDS = ("ini_path", "models_dir", "log_path", "router_cmd")
+
+# Ollama manages its model store itself: no models.ini and no llama command.
+OLLAMA_CONFIG_DEFAULTS = {
+    "ini_path": "",
+    "models_dir": "",
+    "log_path": "",
+    "router_cmd": "ollama serve",
+}
+
 
 def _slug(text: str) -> str:
     """Lowercase id from arbitrary text: [a-z0-9-] only, never empty."""
@@ -49,6 +60,98 @@ def _field_value(field: str, value, fallback) -> object:
     return str(value if value is not None else "")
 
 
+def _config_text(value) -> str:
+    """String for a config value; anything that is not a str becomes empty."""
+    return value if isinstance(value, str) else ""
+
+
+def _engine_fallback(fallback, cfg: dict | None = None) -> dict[str, str]:
+    """The four flat path/command values used when an engine slot is empty."""
+    source = fallback if isinstance(fallback, dict) else {}
+    extra = cfg if isinstance(cfg, dict) else {}
+    values: dict[str, str] = {}
+    for field in ENGINE_CONFIG_FIELDS:
+        value = source.get(field)
+        if value in (None, ""):
+            value = extra.get(field)
+        values[field] = _config_text(value)
+    return values
+
+
+def normalize_engine_configs(raw, fallback,
+                             models_fallback=None) -> dict[str, dict[str, str]]:
+    """Build the per-engine map for every engine id.
+
+    A present string value wins, including ``""``, so a user-cleared path stays
+    cleared. An absent field, or a field whose value is not a string, inherits
+    the flat/profile value. Ollama is the exception: its ini path and log path
+    default to empty because the server manages them, and an empty command
+    becomes ``ollama serve`` instead of inheriting llama.cpp's router command.
+    """
+    base = _engine_fallback(fallback)
+    if not base["models_dir"]:
+        base["models_dir"] = _config_text(models_fallback)
+    slots = raw if isinstance(raw, dict) else {}
+    configs: dict[str, dict[str, str]] = {}
+    for engine_id in ENGINE_IDS:
+        slot = slots.get(engine_id)
+        slot = slot if isinstance(slot, dict) else {}
+        defaults = dict(base)
+        if engine_id == "ollama":
+            defaults.update(OLLAMA_CONFIG_DEFAULTS)
+            defaults["models_dir"] = base["models_dir"]
+        values: dict[str, str] = {}
+        for field in ENGINE_CONFIG_FIELDS:
+            value = slot.get(field)
+            if field in slot and isinstance(value, str):
+                # Present strings win, including "": an explicit clear persists.
+                values[field] = value
+            else:
+                # Absent or non-string value: fall back to the default.
+                values[field] = defaults[field]
+        configs[engine_id] = values
+    return configs
+
+
+def engine_config_for(cfg: dict, engine_id: str) -> dict[str, str]:
+    """Effective four fields for one engine on the active server profile."""
+    engine_id = str(engine_id or "").strip().lower()
+    if engine_id not in ENGINE_IDS:
+        engine_id = "llama"
+    profile = active_profile(cfg) or {}
+    raw = profile.get("engine_configs")
+    if not isinstance(raw, dict):
+        raw = cfg.get("engine_configs")
+    fallback = _engine_fallback(profile, cfg)
+    configs = normalize_engine_configs(
+        raw, fallback, profile.get("models_dir") or cfg.get("models_dir"))
+    return dict(configs[engine_id])
+
+
+def save_engine_config(cfg: dict, engine_id: str,
+                       values) -> dict[str, str]:
+    """Write one engine slot on the active profile and return it."""
+    engine_id = str(engine_id or "").strip().lower()
+    if engine_id not in ENGINE_IDS:
+        engine_id = "llama"
+    profile = active_profile(cfg)
+    if profile is None:
+        return {}
+    fallback = _engine_fallback(profile, cfg)
+    configs = normalize_engine_configs(
+        profile.get("engine_configs"), fallback,
+        profile.get("models_dir") or cfg.get("models_dir"))
+    slot = configs[engine_id]
+    if isinstance(values, dict):
+        for field in ENGINE_CONFIG_FIELDS:
+            value = values.get(field)
+            if isinstance(value, str):
+                slot[field] = value
+    profile["engine_configs"] = configs
+    cfg["engine_configs"] = configs
+    return dict(slot)
+
+
 def normalize_server_profiles(cfg: dict) -> list[dict]:
     """Sanitize cfg["servers"], migrate flat settings when empty, fix active id."""
     profiles: list[dict] = []
@@ -73,6 +176,10 @@ def normalize_server_profiles(cfg: dict) -> list[dict]:
             for field in SERVER_FIELDS[1:]:
                 profile[field] = _field_value(
                     field, entry.get(field), DEFAULTS.get(field, ""))
+            profile["engine_configs"] = normalize_engine_configs(
+                entry.get("engine_configs"),
+                {field: profile.get(field) for field in ENGINE_CONFIG_FIELDS},
+                profile.get("models_dir"))
             profiles.append(profile)
     if not profiles:
         engine = str(cfg.get("engine") or AUTO_ENGINE).strip().lower()
@@ -87,6 +194,10 @@ def normalize_server_profiles(cfg: dict) -> list[dict]:
         for field in SERVER_FIELDS[1:]:
             profile[field] = _field_value(
                 field, cfg.get(field), DEFAULTS.get(field, ""))
+        profile["engine_configs"] = normalize_engine_configs(
+            cfg.get("engine_configs"),
+            {field: profile.get(field) for field in ENGINE_CONFIG_FIELDS},
+            profile.get("models_dir"))
         profiles.append(profile)
 
     active = str(cfg.get("active_server") or "").strip()
@@ -108,12 +219,20 @@ def active_profile(cfg: dict) -> dict | None:
 
 
 def sync_active_profile(cfg: dict) -> dict | None:
-    """Copy the current flat SERVER_FIELDS into the active profile."""
+    """Copy the current flat SERVER_FIELDS and engine configs into the profile."""
     profile = active_profile(cfg)
     if profile is None:
         return None
     for field in SERVER_FIELDS:
         profile[field] = _field_value(field, cfg.get(field), profile.get(field))
+    raw = profile.get("engine_configs")
+    if not isinstance(raw, dict):
+        raw = cfg.get("engine_configs")
+    configs = normalize_engine_configs(
+        raw, _engine_fallback(profile, cfg),
+        profile.get("models_dir") or cfg.get("models_dir"))
+    profile["engine_configs"] = configs
+    cfg["engine_configs"] = configs
     return profile
 
 
@@ -124,6 +243,20 @@ def apply_profile(cfg: dict, server_id: str) -> bool:
             continue
         for field in SERVER_FIELDS:
             cfg[field] = _field_value(field, profile.get(field), DEFAULTS.get(field, ""))
+        fallback = {}
+        for field in ENGINE_CONFIG_FIELDS:
+            value = profile.get(field)
+            if value in (None, ""):
+                value = cfg.get(field, DEFAULTS.get(field, ""))
+            fallback[field] = _config_text(value)
+        configs = normalize_engine_configs(
+            profile.get("engine_configs"), fallback,
+            profile.get("models_dir") or cfg.get("models_dir"))
+        profile["engine_configs"] = configs
+        cfg["engine_configs"] = configs
+        engine = str(profile.get("engine") or "").strip().lower()
+        if engine in ENGINE_IDS:
+            cfg.update(configs[engine])
         cfg["active_server"] = str(profile["id"])
         return True
     return False

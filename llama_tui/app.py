@@ -36,11 +36,15 @@ from rich.markup import escape
 from llama_themes import THEMES
 from .backend import BackendMixin
 from .config import (
+    ENGINE_CONFIG_FIELDS,
     SERVER_FIELDS,
     active_profile,
     apply_profile,
+    engine_config_for,
     merged_config,
+    normalize_engine_configs,
     save_config,
+    save_engine_config,
     sync_active_profile,
     unique_server_id,
 )
@@ -438,6 +442,7 @@ class _Core:
         self._last_status = "ready"
         self._register_themes()
         self._apply_theme()
+        self._apply_engine_config(self.engine_id)
 
     # ---------------- theme ----------------
 
@@ -505,6 +510,27 @@ class _Core:
             self.configured_engine = AUTO_ENGINE
         if self.configured_engine in ENGINE_IDS:
             self.engine_id = self.configured_engine
+        else:
+            # AUTO: never reuse the previous profile's detected engine, or the
+            # config loaded below would come from the wrong slot.
+            self.engine_id = "llama"
+        self._apply_engine_config(self.engine_id)
+
+    def _apply_engine_config(self, engine_id: str | None = None) -> bool:
+        """Load the four per-engine path/command fields.
+
+        Returns True when ini_path changed, so the caller can reload the editor.
+        """
+        engine_id = engine_id or self.engine_id
+        values = engine_config_for(self.cfg, engine_id)
+        old_ini = str(getattr(self, "ini_path", "") or "")
+        new_ini = str(values.get("ini_path", "") or "")
+        self.ini_path = new_ini
+        self.models_dir = (str(values.get("models_dir", "") or "")
+                           or str(Path(new_ini).parent))
+        self.log_path = str(values.get("log_path", "") or "")
+        self.router_cmd = str(values.get("router_cmd", "") or "")
+        return old_ini != new_ini
 
     def is_ini_engine(self) -> bool:
         return ENGINES.get(self.engine_id, ENGINES["llama"]).uses_ini
@@ -513,6 +539,8 @@ class _Core:
         return ENGINE_LABELS.get(self.engine_id, self.engine_id)
 
     def _persist(self) -> None:
+        live = {field: str(getattr(self, field, "") or "")
+                for field in ENGINE_CONFIG_FIELDS}
         self.cfg.update(
             backend_url=self.backend_url,
             ssh_host=self.ssh_host,
@@ -528,6 +556,9 @@ class _Core:
             engine=self.configured_engine,
             active_server=self.active_server,
         )
+        # Capture the live values into this engine's slot only; other engines
+        # keep whatever the profile already stored for them.
+        save_engine_config(self.cfg, self.engine_id, live)
         sync_active_profile(self.cfg)
         save_config(self.cfg)
 
@@ -623,6 +654,10 @@ class _Core:
         profile = {"id": server_id, "name": name}
         for field in SERVER_FIELDS:
             profile[field] = base.get(field, self.cfg.get(field, ""))
+        profile["engine_configs"] = normalize_engine_configs(
+            base.get("engine_configs"),
+            {field: profile.get(field) for field in ENGINE_CONFIG_FIELDS},
+            profile.get("models_dir"))
         self.cfg.setdefault("servers", []).append(profile)
         if not apply_profile(self.cfg, server_id):
             return

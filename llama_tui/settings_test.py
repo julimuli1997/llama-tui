@@ -11,7 +11,13 @@ from textual import work
 from textual.widgets import Checkbox, Select, Static, TextArea
 
 from llama_themes import THEMES, THEME_NAMES
-from .config import SERVER_FIELDS, active_profile, save_profile_name
+from .config import (
+    ENGINE_CONFIG_FIELDS,
+    SERVER_FIELDS,
+    active_profile,
+    normalize_engine_configs,
+    save_profile_name,
+)
 from .helpers import select_value, short
 from .screens import PickerScreen, SettingsScreen
 
@@ -26,6 +32,12 @@ class SettingsTestMixin:
         dialog_profile = profile.get("id")
         dialog_cfg = dict(self.cfg)
         dialog_cfg["_profile_name"] = profile.get("name", "")
+        dialog_cfg["_engine_id"] = self.engine_id
+        dialog_engine_configs = normalize_engine_configs(
+            profile.get("engine_configs"),
+            {field: self.cfg.get(field) for field in ENGINE_CONFIG_FIELDS},
+            self.cfg.get("models_dir"))
+        dialog_cfg["_engine_configs"] = dialog_engine_configs
         dialog_fields = {field: self.cfg.get(field) for field in SERVER_FIELDS}
         result = await self.push_screen_wait(SettingsScreen(dialog_cfg))
         if not result:
@@ -42,9 +54,26 @@ class SettingsTestMixin:
                 "server settings changed while the dialog was open — nothing saved",
                 severity="warning")
             return
+        current_engine_configs = normalize_engine_configs(
+            (active_profile(self.cfg) or {}).get("engine_configs"),
+            {field: self.cfg.get(field) for field in ENGINE_CONFIG_FIELDS},
+            self.cfg.get("models_dir"))
+        if current_engine_configs != dialog_engine_configs:
+            self.notify(
+                "server settings changed while the dialog was open — nothing saved",
+                severity="warning")
+            return
         new_name = str(result.pop("server_name", "")).strip()
         if new_name and new_name != profile.get("name", ""):
             save_profile_name(self.cfg, new_name)
+        engine_configs = result.pop("engine_configs", None)
+        if isinstance(engine_configs, dict):
+            normalized = normalize_engine_configs(
+                engine_configs,
+                {field: self.cfg.get(field) for field in ENGINE_CONFIG_FIELDS},
+                self.cfg.get("models_dir"))
+            profile["engine_configs"] = normalized
+            self.cfg["engine_configs"] = normalized
         self.cfg.update(result)
         self._sync_from_cfg()
         self._apply_theme()

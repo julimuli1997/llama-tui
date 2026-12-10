@@ -623,6 +623,331 @@ def test_server_profiles():
     print("server profiles: OK")
 
 
+def test_engine_configs():
+    """Per-engine config slots: migration, round-trips, Ollama isolation."""
+    from llama_tui.config import (
+        ENGINE_CONFIG_FIELDS,
+        apply_profile,
+        engine_config_for,
+        normalize_engine_configs,
+        normalize_server_profiles,
+        save_engine_config,
+        sync_active_profile,
+    )
+
+    flat = {
+        "engine": "llama", "backend_url": "http://l:8080", "backend_token": "",
+        "ssh_user": "u", "ssh_host": "l", "ssh_port": 22,
+        "ini_path": "/l/models.ini", "models_dir": "/l/models",
+        "log_path": "/l/log", "router_cmd": "llama serve",
+        "opencode_provider": "llamacpp",
+    }
+
+    # migration seeds every engine and leaves llama.cpp values untouched
+    cfg = dict(flat)
+    profiles = normalize_server_profiles(cfg)
+    configs = profiles[0]["engine_configs"]
+    assert set(configs) == {"llama", "strata", "basalt", "ollama"}, configs
+    assert all(set(slot) == set(ENGINE_CONFIG_FIELDS) for slot in configs.values())
+    assert configs["llama"] == {
+        "ini_path": "/l/models.ini", "models_dir": "/l/models",
+        "log_path": "/l/log", "router_cmd": "llama serve"}
+    assert configs["strata"]["ini_path"] == "/l/models.ini"
+    assert configs["ollama"] == {
+        "ini_path": "", "models_dir": "/l/models", "log_path": "",
+        "router_cmd": "ollama serve"}
+    assert isinstance(configs["ollama"]["ini_path"], str)
+
+    # a second normalization preserves explicit slots
+    cfg["servers"][0]["engine_configs"]["llama"]["ini_path"] = "/l/custom.ini"
+    cfg["servers"][0]["engine_configs"]["strata"]["router_cmd"] = "strata serve /x"
+    normalize_server_profiles(cfg)
+    configs = cfg["servers"][0]["engine_configs"]
+    assert configs["llama"]["ini_path"] == "/l/custom.ini", configs["llama"]
+    assert configs["strata"]["router_cmd"] == "strata serve /x", configs["strata"]
+    assert configs["ollama"]["router_cmd"] == "ollama serve", configs["ollama"]
+
+    # malformed maps and non-string values are repaired, never raise
+    cfg["servers"][0]["engine_configs"] = ["junk"]
+    normalize_server_profiles(cfg)
+    configs = cfg["servers"][0]["engine_configs"]
+    assert configs["llama"]["ini_path"] == "/l/models.ini", configs["llama"]
+    repaired = normalize_engine_configs(
+        {"llama": {"ini_path": 5, "models_dir": ["x"]}, "ollama": "junk"}, flat)
+    assert repaired["llama"]["ini_path"] == "/l/models.ini", repaired["llama"]
+    assert repaired["llama"]["models_dir"] == "/l/models", repaired["llama"]
+    assert repaired["ollama"]["ini_path"] == "", repaired["ollama"]
+
+    # an explicit clear ("") is a value, not a missing field: it survives
+    cleared = normalize_engine_configs({"llama": {"ini_path": ""}}, flat)
+    assert cleared["llama"]["ini_path"] == "", cleared["llama"]
+    again = normalize_engine_configs({"llama": {"ini_path": ""}}, cleared["llama"])
+    assert again["llama"]["ini_path"] == "", again["llama"]
+
+    cfg = dict(flat)
+    normalize_server_profiles(cfg)
+    cfg["servers"][0]["engine_configs"]["llama"]["ini_path"] = ""
+    normalize_server_profiles(cfg)
+    assert cfg["servers"][0]["engine_configs"]["llama"]["ini_path"] == "", \
+        cfg["servers"][0]["engine_configs"]["llama"]
+    normalize_server_profiles(cfg)
+    assert cfg["servers"][0]["engine_configs"]["llama"]["ini_path"] == "", \
+        cfg["servers"][0]["engine_configs"]["llama"]
+    assert cfg["servers"][0]["engine_configs"]["llama"]["models_dir"] == "/l/models", \
+        cfg["servers"][0]["engine_configs"]["llama"]
+
+    # save/sync/apply round-trip: updating llama never overwrites strata
+    cfg = dict(flat)
+    normalize_server_profiles(cfg)
+    save_engine_config(cfg, "llama", {
+        "ini_path": "/p/models.ini", "models_dir": "/p/models",
+        "log_path": "/p/log", "router_cmd": "llama serve /p"})
+    save_engine_config(cfg, "strata", {
+        "ini_path": "/s/config.json", "models_dir": "/s/models",
+        "log_path": "/s/log", "router_cmd": "strata serve /s"})
+    save_engine_config(cfg, "llama", {
+        "ini_path": "/p2/models.ini", "models_dir": "/p/models",
+        "log_path": "/p/log", "router_cmd": "llama serve /p2"})
+    sync_active_profile(cfg)
+    profile = cfg["servers"][0]
+    assert profile["engine_configs"]["llama"]["ini_path"] == "/p2/models.ini"
+    assert profile["engine_configs"]["strata"]["ini_path"] == "/s/config.json"
+    assert profile["engine_configs"]["ollama"]["ini_path"] == ""
+    cfg["engine_configs"] = {}
+    assert apply_profile(cfg, profile["id"]) is True
+    assert cfg["engine_configs"]["strata"]["ini_path"] == "/s/config.json"
+    assert cfg["engine_configs"]["llama"]["ini_path"] == "/p2/models.ini"
+
+    # resolution: the llama slot, server-managed Ollama defaults, explicit wins
+    assert engine_config_for(cfg, "llama")["ini_path"] == "/p2/models.ini"
+    ollama_cfg = engine_config_for(cfg, "ollama")
+    assert ollama_cfg["ini_path"] == "" and ollama_cfg["log_path"] == ""
+    assert ollama_cfg["router_cmd"] == "ollama serve", ollama_cfg
+    assert ollama_cfg["models_dir"] == "/l/models", ollama_cfg
+    save_engine_config(cfg, "ollama", {
+        "ini_path": "/opt/ollama.ini", "log_path": "/opt/ollama.log",
+        "router_cmd": "ollama serve --host 0.0.0.0"})
+    explicit = engine_config_for(cfg, "ollama")
+    assert explicit["ini_path"] == "/opt/ollama.ini", explicit
+    assert explicit["log_path"] == "/opt/ollama.log", explicit
+    assert explicit["router_cmd"] == "ollama serve --host 0.0.0.0", explicit
+    assert engine_config_for(cfg, "bogus")["ini_path"] == "/p2/models.ini"
+    print("engine configs: OK")
+
+
+def test_profile_engine_configs_authoritative():
+    """The active profile's engine_configs beat a stale top-level map."""
+    from llama_tui.config import (
+        active_profile,
+        normalize_server_profiles,
+        sync_active_profile,
+    )
+
+    cfg = {
+        "engine": "llama", "backend_url": "http://l:8080", "backend_token": "",
+        "ssh_user": "u", "ssh_host": "l", "ssh_port": 22,
+        "ini_path": "/l/models.ini", "models_dir": "/l/models",
+        "log_path": "/l/log", "router_cmd": "llama serve",
+    }
+    normalize_server_profiles(cfg)
+    profile = active_profile(cfg)
+    profile["engine_configs"]["llama"] = {
+        "ini_path": "/profile/models.ini", "models_dir": "/profile/models",
+        "log_path": "/profile/log", "router_cmd": "llama serve /profile"}
+    cfg["engine_configs"] = {
+        "llama": {"ini_path": "/stale/models.ini", "models_dir": "/stale/models",
+                  "log_path": "/stale/log", "router_cmd": "llama serve /stale"}}
+    sync_active_profile(cfg)
+    assert profile["engine_configs"]["llama"]["ini_path"] == "/profile/models.ini", \
+        profile["engine_configs"]["llama"]
+    assert cfg["engine_configs"]["llama"]["ini_path"] == "/profile/models.ini", \
+        cfg["engine_configs"]["llama"]
+    assert cfg["engine_configs"]["llama"]["router_cmd"] == "llama serve /profile", \
+        cfg["engine_configs"]["llama"]
+    print("profile engine configs: OK")
+
+
+def test_config_text_strings_only():
+    """Non-string config scalars and containers normalize to empty strings."""
+    from llama_tui.config import _config_text, normalize_engine_configs
+
+    assert _config_text(5) == ""
+    assert _config_text(None) == ""
+    assert _config_text(["x"]) == ""
+    assert _config_text({"x": 1}) == ""
+    assert _config_text("5") == "5"
+    normalized = normalize_engine_configs(
+        {"llama": {"ini_path": 5, "models_dir": None,
+                   "log_path": ["x"], "router_cmd": "kept cmd"}}, {})
+    assert normalized["llama"]["ini_path"] == "", normalized["llama"]
+    assert normalized["llama"]["models_dir"] == "", normalized["llama"]
+    assert normalized["llama"]["log_path"] == "", normalized["llama"]
+    assert normalized["llama"]["router_cmd"] == "kept cmd", normalized["llama"]
+    print("config text strings only: OK")
+
+
+def test_auto_sync_from_cfg_engine():
+    """AUTO _sync_from_cfg drops the previous profile's detected engine id."""
+    from llama_tui.app import LlamaTUI
+    from llama_tui.config import active_profile, normalize_server_profiles
+
+    cfg = {
+        "engine": AUTO_ENGINE, "backend_url": "http://l:8080",
+        "backend_token": "", "ssh_user": "u", "ssh_host": "l", "ssh_port": 22,
+        "ini_path": "/l/models.ini", "models_dir": "/l/models",
+        "log_path": "/l/log", "router_cmd": "llama serve",
+    }
+    normalize_server_profiles(cfg)
+    slots = active_profile(cfg)["engine_configs"]
+    slots["llama"].update(ini_path="/llama/auto.ini",
+                          models_dir="/llama/models",
+                          log_path="/llama/auto.log",
+                          router_cmd="llama serve /llama")
+    slots["ollama"].update(ini_path="/ollama/auto.ini",
+                           models_dir="/ollama/models",
+                           log_path="/ollama/auto.log",
+                           router_cmd="ollama serve")
+    cfg.update(ini_path="/flat/models.ini", models_dir="/flat/models",
+               log_path="/flat/log", router_cmd="flat serve")
+
+    class Fake:
+        pass
+
+    fake = Fake()
+    fake.cfg = cfg
+    fake.engine_id = "ollama"
+    fake._apply_engine_config = types.MethodType(
+        LlamaTUI._apply_engine_config, fake)
+    LlamaTUI._sync_from_cfg(fake)
+    assert fake.engine_id == "llama", fake.engine_id
+    assert fake.ini_path == "/llama/auto.ini", fake.ini_path
+    assert fake.log_path == "/llama/auto.log", fake.log_path
+    assert fake.router_cmd == "llama serve /llama", fake.router_cmd
+    assert fake.models_dir == "/llama/models", fake.models_dir
+
+    # an explicit engine keeps its own slot and is never reset
+    cfg["engine"] = "ollama"
+    fake.engine_id = "llama"
+    LlamaTUI._sync_from_cfg(fake)
+    assert fake.engine_id == "ollama", fake.engine_id
+    assert fake.ini_path == "/ollama/auto.ini", fake.ini_path
+    assert fake.router_cmd == "ollama serve", fake.router_cmd
+    print("auto sync_from_cfg engine: OK")
+
+
+def test_engine_detection_applies_config():
+    """Auto-detected Ollama switches the live paths away from models.ini."""
+    from llama_tui.backend import BackendMixin
+    from llama_tui.config import normalize_server_profiles
+
+    class Response:
+        status_code = 200
+        headers = {}
+        content = b"x"
+
+        def __init__(self, payload):
+            self._payload = payload
+
+        def json(self):
+            return self._payload
+
+        def raise_for_status(self):
+            return None
+
+    class Client:
+        def __init__(self, *args, **kwargs):
+            pass
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def get(self, url):
+            url = str(url)
+            if url.endswith("/health"):
+                return Response({"status": "ok"})
+            if url.endswith("/api/version"):
+                return Response({"version": "0.3.9"})
+            if url.endswith("/api/tags"):
+                return Response({"models": [{"name": "gemma4"}]})
+            if url.endswith("/api/ps"):
+                return Response({"models": []})
+            return Response({"data": []})
+
+    class Fake:
+        configured_engine = AUTO_ENGINE
+        backend_url = "http://ollama.invalid"
+        backend_up = True
+        ssh_ok = True
+        _models = []
+        _selected_model_id = ""
+        _last_models_refresh = 0.0
+
+        def __init__(self, cfg):
+            self.cfg = cfg
+            self.engine_id = "llama"
+            self.ini_path = cfg["ini_path"]
+            self.models_dir = cfg["models_dir"]
+            self.log_path = cfg["log_path"]
+            self.router_cmd = cfg["router_cmd"]
+            self.statuses = []
+            self.reloaded = 0
+
+        def _client_timeout(self, value=12):
+            return None
+
+        def _auth_headers(self):
+            return {}
+
+        async def _ssh(self, cmd, timeout=60):
+            return 0, "1234 llama serve", ""
+
+        def _set_status(self, text):
+            self.statuses.append(text)
+
+        def _update_model_table(self):
+            pass
+
+        def _update_model_selects(self):
+            pass
+
+        def _update_chips(self):
+            pass
+
+        def engine_label(self):
+            return "Ollama"
+
+        def load_ini(self):
+            self.reloaded += 1
+
+    cfg = {
+        "engine": AUTO_ENGINE, "backend_url": "http://ollama.invalid",
+        "backend_token": "", "ssh_user": "u", "ssh_host": "h", "ssh_port": 22,
+        "ini_path": "/l/models.ini", "models_dir": "/l/models",
+        "log_path": "/l/log", "router_cmd": "llama serve",
+    }
+    normalize_server_profiles(cfg)
+    fake = Fake(cfg)
+    fake._fetch_models = types.MethodType(BackendMixin._fetch_models, fake)
+    fake._apply_engine_config = types.MethodType(
+        LlamaTUI._apply_engine_config, fake)
+
+    async def run():
+        with patch("llama_tui.backend.httpx.AsyncClient", Client):
+            return await fake._fetch_models()
+
+    assert asyncio.run(run()) is True
+    assert fake.engine_id == "ollama", fake.engine_id
+    assert fake.ini_path == "", fake.ini_path
+    assert fake.log_path == "", fake.log_path
+    assert fake.router_cmd == "ollama serve", fake.router_cmd
+    assert fake.models_dir == "/l/models", fake.models_dir
+    assert fake.reloaded == 1, fake.reloaded
+    print("engine detection config: OK")
+
+
 def test_per_server_provider_sync():
     """Each server profile syncs into its own OpenCode provider."""
     from pathlib import Path
@@ -1083,6 +1408,11 @@ if __name__ == "__main__":
     test_model_state_failure()
     test_current_config_text_missing_widget()
     test_server_profiles()
+    test_engine_configs()
+    test_profile_engine_configs_authoritative()
+    test_config_text_strings_only()
+    test_auto_sync_from_cfg_engine()
+    test_engine_detection_applies_config()
     test_per_server_provider_sync()
     test_auto_sync_triggers()
     asyncio.run(test_boot())

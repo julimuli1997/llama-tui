@@ -25,6 +25,8 @@ from textual.widgets.option_list import Option
 from textual.widgets.selection_list import Selection
 
 from llama_themes import THEME_NAMES
+from .config import ENGINE_CONFIG_FIELDS, normalize_engine_configs
+from .engines import ENGINE_IDS, ENGINE_LABELS
 from .helpers import normalize_url, select_value
 from .opencode import OPENCODE_DEFAULT_PROVIDER, default_opencode_config
 
@@ -317,6 +319,7 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
     .settings-row { height: auto; }
     .settings-row > Input { width: 1fr; }
     .settings-row > Select { width: 1fr; }
+    #settings-cfghint { height: auto; color: $oc-muted; }
     #settings-cmd { height: 4; }
     #settings-btns { height: auto; align: right middle; margin-top: 1; }
     """
@@ -327,9 +330,50 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
         super().__init__()
         self._cfg = dict(cfg)
         self._original_theme = self.app.theme
+        self._configs = self._load_engine_configs()
+        self._cfg_engine = self._initial_cfg_engine()
+        live = str(self._cfg.get("_engine_id") or "").strip().lower()
+        self._live_engine = live if live in ENGINE_IDS else self._cfg_engine
+
+    def _load_engine_configs(self) -> dict[str, dict[str, str]]:
+        raw = self._cfg.get("_engine_configs")
+        if not isinstance(raw, dict):
+            raw = self._cfg.get("engine_configs")
+        fallback = {field: self._cfg.get(field, "")
+                    for field in ENGINE_CONFIG_FIELDS}
+        return normalize_engine_configs(raw, fallback, self._cfg.get("models_dir"))
+
+    def _initial_cfg_engine(self) -> str:
+        for key in ("_engine_id", "engine"):
+            value = str(self._cfg.get(key) or "").strip().lower()
+            if value in ENGINE_IDS:
+                return value
+        return "llama"
+
+    def _collect_engine_config(self) -> None:
+        slot = self._configs.setdefault(self._cfg_engine, {})
+        try:
+            for wid, field in (("#set-ini", "ini_path"),
+                               ("#set-models", "models_dir"),
+                               ("#set-log", "log_path")):
+                slot[field] = self.query_one(wid, Input).value.strip()
+            slot["router_cmd"] = self.query_one("#settings-cmd", TextArea).text.strip()
+        except Exception:
+            pass
+
+    def _show_engine_config(self) -> None:
+        slot = self._configs.get(self._cfg_engine) or {}
+        try:
+            self.query_one("#set-ini", Input).value = slot.get("ini_path", "")
+            self.query_one("#set-models", Input).value = slot.get("models_dir", "")
+            self.query_one("#set-log", Input).value = slot.get("log_path", "")
+            self.query_one("#settings-cmd", TextArea).text = slot.get("router_cmd", "")
+        except Exception:
+            pass
 
     def compose(self) -> ComposeResult:
         cfg = self._cfg
+        slot = self._configs.get(self._cfg_engine) or {}
         with Vertical(id="settings-box"):
             yield Label("settings", id="settings-title")
             with VerticalScroll(id="settings-scroll"):
@@ -357,12 +401,23 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
                     yield Input(str(cfg.get("ssh_port", 22)), id="set-sshport", placeholder="22")
                 yield Label("remote paths / config", classes="settings-label")
                 with Horizontal(classes="settings-row"):
-                    yield Input(cfg.get("ini_path", ""), id="set-ini",
+                    yield Select(
+                        [(ENGINE_LABELS[engine_id], engine_id)
+                         for engine_id in ENGINE_IDS],
+                        value=self._cfg_engine, allow_blank=False,
+                        id="set-cfgengine")
+                yield Static(
+                    "these paths belong to the selected engine · "
+                    "Ollama paths can stay empty", id="settings-cfghint")
+                with Horizontal(classes="settings-row"):
+                    yield Input(slot.get("ini_path", ""), id="set-ini",
                                 placeholder="models.ini or config JSON")
                 with Horizontal(classes="settings-row"):
-                    yield Input(cfg.get("models_dir", ""), id="set-models", placeholder="models dir")
+                    yield Input(slot.get("models_dir", ""), id="set-models",
+                                placeholder="models dir")
                 with Horizontal(classes="settings-row"):
-                    yield Input(cfg.get("log_path", ""), id="set-log", placeholder="router log")
+                    yield Input(slot.get("log_path", ""), id="set-log",
+                                placeholder="router log")
                 yield Label("opencode", classes="settings-label")
                 with Horizontal(classes="settings-row"):
                     yield Input(cfg.get("opencode_config", ""), id="set-occonfig",
@@ -374,7 +429,7 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
                                    value=bool(cfg.get("opencode_auto_sync", True)),
                                    id="set-ocsync")
                 yield Label("router restart command", classes="settings-label")
-                yield TextArea(cfg.get("router_cmd", ""), id="settings-cmd")
+                yield TextArea(slot.get("router_cmd", ""), id="settings-cmd")
                 yield Label("appearance", classes="settings-label")
                 with Horizontal(classes="settings-row"):
                     yield Select([(name, name) for name in THEME_NAMES],
@@ -388,6 +443,13 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
                 yield Button("Save", id="settings-save", variant="primary")
 
     def on_select_changed(self, event: Select.Changed) -> None:
+        if event.select.id == "set-cfgengine":
+            engine = select_value(event.select) or "llama"
+            if engine != self._cfg_engine:
+                self._collect_engine_config()
+                self._cfg_engine = engine if engine in ENGINE_IDS else "llama"
+                self._show_engine_config()
+            return
         if event.select.id in ("set-theme", "set-mode"):
             self._preview_theme()
 
@@ -416,6 +478,10 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
         except ValueError:
             self.app.notify("ssh port must be a number", severity="error")
             return
+        self._collect_engine_config()
+        engine_configs = {engine_id: dict(values)
+                          for engine_id, values in self._configs.items()}
+        edited = engine_configs.get(self._live_engine) or {}
         result = {
             "server_name": self.query_one("#set-servername", Input).value.strip(),
             "backend_url": backend,
@@ -424,15 +490,16 @@ class SettingsScreen(ModalScreen[dict[str, Any] | None]):
             "ssh_user": self.query_one("#set-sshuser", Input).value.strip(),
             "ssh_host": self.query_one("#set-sshhost", Input).value.strip(),
             "ssh_port": port,
-            "ini_path": self.query_one("#set-ini", Input).value.strip(),
-            "models_dir": self.query_one("#set-models", Input).value.strip(),
-            "log_path": self.query_one("#set-log", Input).value.strip(),
+            "ini_path": edited.get("ini_path", ""),
+            "models_dir": edited.get("models_dir", ""),
+            "log_path": edited.get("log_path", ""),
+            "router_cmd": edited.get("router_cmd", ""),
+            "engine_configs": engine_configs,
             "opencode_config": self.query_one("#set-occonfig", Input).value.strip(),
             "opencode_provider": (
                 self.query_one("#set-ocprovider", Input).value.strip()
                 or OPENCODE_DEFAULT_PROVIDER),
             "opencode_auto_sync": bool(self.query_one("#set-ocsync", Checkbox).value),
-            "router_cmd": self.query_one("#settings-cmd", TextArea).text.strip(),
             "theme": select_value(self.query_one("#set-theme", Select)) or "opencode",
             "theme_mode": select_value(self.query_one("#set-mode", Select)) or "dark",
         }
