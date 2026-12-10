@@ -868,6 +868,73 @@ def test_auto_sync_from_cfg_engine():
     print("auto sync_from_cfg engine: OK")
 
 
+def test_empty_config_paths():
+    """Empty ini path must not become '.' and empty models dir skips df -h."""
+    from llama_tui.app import LlamaTUI
+    from llama_tui.backend import BackendMixin
+
+    class Fake:
+        pass
+
+    cfg = {
+        "engine": "llama", "backend_url": "http://l:8080", "active_server": "p",
+        "servers": [{
+            "id": "p", "name": "P", "engine": "llama",
+            "ini_path": "", "models_dir": "",
+            "engine_configs": {"llama": {"ini_path": "", "models_dir": "",
+                                         "log_path": "", "router_cmd": ""}},
+        }],
+    }
+    fake = Fake()
+    fake.cfg = cfg
+    fake.engine_id = "llama"
+    fake.ini_path = "/old/models.ini"
+    fake.models_dir = "/old/models"
+    fake._apply_engine_config = types.MethodType(LlamaTUI._apply_engine_config, fake)
+    LlamaTUI._apply_engine_config(fake, "llama")
+    assert fake.ini_path == "", fake.ini_path
+    assert fake.models_dir == "", fake.models_dir
+    assert fake.models_dir != ".", fake.models_dir
+
+    # non-empty ini path falls back to its parent directory
+    cfg["servers"][0]["engine_configs"]["llama"]["ini_path"] = "/srv/llama/models.ini"
+    LlamaTUI._apply_engine_config(fake, "llama")
+    assert fake.ini_path == "/srv/llama/models.ini", fake.ini_path
+    assert fake.models_dir == "/srv/llama", fake.models_dir
+
+    # ini parent outranks the profile even when the slot is explicitly cleared
+    cfg["servers"][0]["models_dir"] = "/profile/models"
+    LlamaTUI._apply_engine_config(fake, "llama")
+    assert fake.models_dir == "/srv/llama", fake.models_dir
+    cfg["servers"][0]["engine_configs"]["llama"]["ini_path"] = ""
+
+    # empty engine slot inherits the active profile's models dir
+    LlamaTUI._apply_engine_config(fake, "llama")
+    assert fake.models_dir == "/profile/models", fake.models_dir
+
+    # SSH probe: no models dir, no df -h invocation
+    captured = {}
+
+    async def fake_ssh(script, timeout=30):
+        captured["script"] = script
+        return 0, "---DISK---\ndisk not configured\n---GPU---\nno nvidia-smi\n---PROC---", ""
+
+    fake._session = 0
+    fake.models_dir = ""
+    fake.configured_engine = "llama"
+    fake.backend_up = False
+    fake._update_chips = lambda: None
+    fake._set_status = lambda text: None
+    fake.query_one = lambda *args, **kwargs: (_ for _ in ()).throw(
+        RuntimeError("no ui"))
+    fake._ssh = fake_ssh
+    fake.test_ssh = types.MethodType(BackendMixin.test_ssh.__wrapped__, fake)
+    asyncio.run(fake.test_ssh())
+    assert "df -h" not in captured["script"], captured["script"]
+    assert "disk not configured" in captured["script"], captured["script"]
+    print("empty config paths: OK")
+
+
 def test_engine_detection_applies_config():
     """Auto-detected Ollama switches the live paths away from models.ini."""
     from llama_tui.backend import BackendMixin
@@ -1631,6 +1698,7 @@ if __name__ == "__main__":
     test_profile_engine_configs_authoritative()
     test_config_text_strings_only()
     test_auto_sync_from_cfg_engine()
+    test_empty_config_paths()
     test_engine_detection_applies_config()
     test_per_server_provider_sync()
     test_auto_sync_triggers()

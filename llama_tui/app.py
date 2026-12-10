@@ -526,8 +526,12 @@ class _Core:
         old_ini = str(getattr(self, "ini_path", "") or "")
         new_ini = str(values.get("ini_path", "") or "")
         self.ini_path = new_ini
-        self.models_dir = (str(values.get("models_dir", "") or "")
-                           or str(Path(new_ini).parent))
+        models_dir = str(values.get("models_dir", "") or "")
+        if not models_dir and new_ini:
+            models_dir = str(Path(new_ini).parent)
+        if not models_dir:
+            models_dir = str((active_profile(self.cfg) or {}).get("models_dir") or "")
+        self.models_dir = models_dir
         self.log_path = str(values.get("log_path", "") or "")
         self.router_cmd = str(values.get("router_cmd", "") or "")
         return old_ini != new_ini
