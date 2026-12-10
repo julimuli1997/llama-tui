@@ -1398,6 +1398,88 @@ def test_config_permissions():
     print("config permissions: OK")
 
 
+def test_sse_events():
+    """Known live events refresh models; unknown events and the throttle do not."""
+    from llama_tui.backend import BackendMixin
+
+    class FakeBackend:
+        _last_models_refresh = 0.0
+
+        def __init__(self):
+            self.refreshes = 0
+
+        def fetch_models(self):
+            self.refreshes += 1
+
+    fake = FakeBackend()
+    known = ("model_status", "download_finished", "download_failed",
+             "download_progress", "model_removed", "model_added")
+    with patch("llama_tui.backend.time.time", return_value=100.0):
+        for kind in known:
+            BackendMixin._handle_sse(fake, {"event": kind})
+    # All known kinds inside the throttle window collapse into one refresh.
+    assert fake.refreshes == 1, fake.refreshes
+    # Exactly 1.0s later is still blocked; only >1.0s refreshes.
+    with patch("llama_tui.backend.time.time", return_value=101.0):
+        BackendMixin._handle_sse(fake, {"event": "model_status"})
+    assert fake.refreshes == 1, fake.refreshes
+    with patch("llama_tui.backend.time.time", return_value=101.5):
+        BackendMixin._handle_sse(fake, {"event": "download_progress"})
+    assert fake.refreshes == 2, fake.refreshes
+    # Unknown, blank, and non-mapping events never refresh.
+    with patch("llama_tui.backend.time.time", return_value=200.0):
+        BackendMixin._handle_sse(fake, {"event": "not_an_event"})
+        BackendMixin._handle_sse(fake, {"event": ""})
+        BackendMixin._handle_sse(fake, {})
+        BackendMixin._handle_sse(fake, "model_status")
+        BackendMixin._handle_sse(fake, None)
+    assert fake.refreshes == 2, fake.refreshes
+    print("sse events: OK")
+
+
+def test_download_planning():
+    """Shard expansion order and destination templates need no network."""
+    from llama_tui.downloads import DownloadMixin
+
+    def entry(path, size=10):
+        return {"path": path, "size": size}
+
+    files = [
+        entry("dir/model-00002-of-00003.gguf", 20),
+        entry("dir/model-00003-of-00003.gguf", 30),
+        entry("dir/model-00001-of-00003.gguf", 10),
+        entry("other/model-00001-of-00003.gguf", 40),
+        entry("dir/chat.jinja", 5),
+        entry("dir/notes.txt", 7),
+    ]
+    shards = DownloadMixin._file_shards(object(), files, files[0])
+    assert [os.path.basename(s["path"]) for s in shards] == [
+        "model-00001-of-00003.gguf",
+        "model-00002-of-00003.gguf",
+        "model-00003-of-00003.gguf",
+    ], shards
+    # Other directories, non-shard siblings, and other bases stay out.
+    assert [s["path"] for s in shards] == [
+        "dir/model-00001-of-00003.gguf",
+        "dir/model-00002-of-00003.gguf",
+        "dir/model-00003-of-00003.gguf",
+    ], shards
+    # A selection that is not a shard is returned unchanged.
+    alone = DownloadMixin._file_shards(object(), files, files[4])
+    assert alone == [files[4]], alone
+
+    fake = types.SimpleNamespace(models_dir="/srv/models")
+    dest = DownloadMixin._download_dest(fake, "sub/model.gguf")
+    assert dest == "/srv/models/model.gguf", dest
+    assert DownloadMixin._download_dest(fake, "chat.jinja") == \
+        "/srv/models/chat.jinja"
+    assert DownloadMixin._download_dest(fake, "chat.jinja", prefer_templates=True) == \
+        "/srv/models/templates/chat.jinja"
+    assert DownloadMixin._download_dest(fake, "sub/model.gguf", prefer_templates=True) == \
+        "/srv/models/templates/model.gguf"
+    print("download planning: OK")
+
+
 if __name__ == "__main__":
     test_parser()
     test_opencode_sync()
@@ -1415,5 +1497,7 @@ if __name__ == "__main__":
     test_engine_detection_applies_config()
     test_per_server_provider_sync()
     test_auto_sync_triggers()
+    test_sse_events()
+    test_download_planning()
     asyncio.run(test_boot())
     print("SMOKE PASS")
