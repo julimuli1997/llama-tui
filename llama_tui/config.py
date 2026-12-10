@@ -5,6 +5,8 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
+import time
 
 from llama_themes import THEMES
 from .constants import CONFIG_PATH, DEFAULTS, HF_LIMITS, HF_SORTS
@@ -281,22 +283,40 @@ def _tighten_config_permissions() -> None:
         pass
 
 
+def _backup_corrupt_config() -> None:
+    """Best-effort: keep a timestamped copy before a corrupt file is replaced."""
+    try:
+        stamp = time.strftime("%Y%m%d-%H%M%S")
+        shutil.copy2(CONFIG_PATH, CONFIG_PATH.with_name(
+            f"{CONFIG_PATH.name}.bak-{stamp}"))
+    except OSError:
+        pass
+
+
 def load_config() -> dict:
     _tighten_config_permissions()
     try:
         data = json.loads(CONFIG_PATH.read_text())
         return data if isinstance(data, dict) else {}
+    except (json.JSONDecodeError, UnicodeDecodeError, ValueError):
+        _backup_corrupt_config()
+        return {}
     except Exception:
         return {}
 
 
-def save_config(cfg: dict) -> None:
-    CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+def save_config(cfg: dict) -> bool:
+    """Write settings; False on I/O failure instead of raising into the TUI."""
     tmp = CONFIG_PATH.with_suffix(".tmp")
-    tmp.write_text(json.dumps(cfg, indent=2) + "\n")
-    os.chmod(tmp, 0o600)
-    tmp.replace(CONFIG_PATH)
-    os.chmod(CONFIG_PATH, 0o600)
+    try:
+        CONFIG_PATH.parent.mkdir(parents=True, exist_ok=True)
+        tmp.write_text(json.dumps(cfg, indent=2) + "\n")
+        os.chmod(tmp, 0o600)
+        tmp.replace(CONFIG_PATH)
+        os.chmod(CONFIG_PATH, 0o600)
+    except (OSError, TypeError, ValueError):
+        return False
+    return True
 
 
 def merged_config() -> dict:
